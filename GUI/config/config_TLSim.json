@@ -23,5 +23,10 @@
     "step_length": 0.3, 
     "image_option": "Realistic",
     "resolution": 6,
-    "detector_pixel_size": 1
+    "detector_pixel_size": 1,
+    "detector_type": "Photon counting",
+    "scintillator": "None",
+    "scintillator_thickness": 0,
+    "crosstalk_beta": 0,
+    "crosstalk_alpha": 0
 }

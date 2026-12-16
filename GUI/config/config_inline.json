@@ -17,5 +17,10 @@
     "image_option": "Ideal",
     "detector_pixel_size": 10,
     "resolution": 20,
-    "FWHM_detector": 10
+    "FWHM_detector": 10,
+    "detector_type": "Photon counting",
+    "scintillator": "None",
+    "scintillator_thickness": 0,
+    "crosstalk_beta": 0,
+    "crosstalk_alpha": 0
 }

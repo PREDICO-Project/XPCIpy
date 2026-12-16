@@ -115,6 +115,7 @@ class Cylinder(GeometricObject):
         self.angle_deg = angle_deg
 
         x, y = np.mgrid[(-n-0)//2:(n-0)//2, (-n-0)//2:(n-0)//2]
+        
         x = (x + 0.5) * pixel_size - center[0]
         y = (y + 0.5) * pixel_size - center[1]
 
@@ -485,8 +486,21 @@ class GeometryFactory:
         'wedge': Wedge,
         'ellipsoid': Ellipsoid,
         'rectangle': Rectangle,
+        'gaussian_lens': GaussianLens,
         'sinusoidal_grating': SinusoidalGrating,
         'disk': Disk,
+    }
+
+    # Parameters of each geometry ('optional' with their default values). Lengths in µm, angles in degrees.
+    GEOMETRY_PARAMETERS = {
+        'sphere': {'required': ['radius'], 'optional': {'center': (0.0, 0.0)}},
+        'cylinder': {'required': ['outer_radius'], 'optional': {'Orientation': 'Vertical', 'inner_radius': 0, 'center': (0.0, 0.0), 'angle_deg': 0.0}},
+        'wedge': {'required': ['width', 'thickness'], 'optional': {'center': (0.0, 0.0), 'angle_deg': 0.0}},
+        'ellipsoid': {'required': ['radius_x', 'radius_y', 'radius_z'], 'optional': {'center': (0.0, 0.0), 'angle_deg': 0.0}},
+        'rectangle': {'required': ['width', 'height', 'thickness'], 'optional': {'center': (0.0, 0.0), 'angle_deg': 0.0}},
+        'gaussian_lens': {'required': ['sigma_x', 'sigma_y', 'peak_thickness'], 'optional': {'center': (0.0, 0.0), 'angle_deg': 0.0}},
+        'sinusoidal_grating': {'required': ['period', 'mean_thickness', 'modulation'], 'optional': {'axis': 'x', 'phase': 0.0}},
+        'disk': {'required': ['radius'], 'optional': {'center': (0.0, 0.0)}},
     }
 
     @classmethod
@@ -494,11 +508,58 @@ class GeometryFactory:
         return sorted(cls._OBJECT_REGISTRY.keys())
 
     @classmethod
-    def create_object(cls, geometry_type, n, pixel_size, delta, beta, **params):
+    def geometry_parameters(cls, geometry_type):
+        """
+        Required and optional parameters of a geometry.
+
+        Args:
+            geometry_type (str): Registered geometry name (case-insensitive).
+
+        Returns:
+            dict: {'required': [names], 'optional': {name: default value}}.
+        """
         key = geometry_type.lower()
-        if key not in cls._OBJECT_REGISTRY:
+        if key not in cls.GEOMETRY_PARAMETERS:
             supported = ', '.join(cls.available_geometries())
             raise ValueError(f"Unknown geometry '{geometry_type}'. Supported geometries: {supported}")
+        return cls.GEOMETRY_PARAMETERS[key]
+
+    @classmethod
+    def check_parameters(cls, geometry_type, params):
+        """
+        Validate the user parameters of a geometry before building it.
+
+        Raises:
+            ValueError: With a readable message listing unknown or missing parameters and the valid ones.
+        """
+        accepted = cls.geometry_parameters(geometry_type)
+        valid_names = accepted['required'] + list(accepted['optional'].keys())
+
+        unknown = []
+        for name in params:
+            if name == 'orientation' and 'Orientation' in valid_names:
+                continue  # lower-case alias accepted by create_object
+            if name not in valid_names:
+                unknown.append(name)
+
+        missing = []
+        for name in accepted['required']:
+            if name not in params:
+                missing.append(name)
+
+        if unknown or missing:
+            problems = []
+            if unknown:
+                problems.append("unknown parameter(s): " + ", ".join(unknown))
+            if missing:
+                problems.append("missing parameter(s): " + ", ".join(missing))
+            message = f"Geometry '{geometry_type}': " + ", ".join(problems) + ". Valid parameters: " + ", ".join(valid_names) + "."
+            raise ValueError(message)
+
+    @classmethod
+    def create_object(cls, geometry_type, n, pixel_size, delta, beta, **params):
+        key = geometry_type.lower()
+        cls.check_parameters(key, params)
 
         object_class = cls._OBJECT_REGISTRY[key]
         if 'orientation' in params and 'Orientation' not in params:

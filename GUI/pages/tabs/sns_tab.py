@@ -19,28 +19,17 @@ import src.Simple_Numerical_Simulation.simulation as sns_sim
 from src.PCSim.material import make_material, list_available_materials
 
 from GUI.ui.widgets import Widget as wg
+from GUI.ui.styles import keep_only_last_image
 from GUI.ui.widgets import VerticalScrolledFrame as vsf
 from GUI.ui.widgets import ToggleButton
+from GUI.utils import build_run_metadata, write_json
+from GUI.pages.analysis_window import enable_image_analysis
 
 # SNS = Simple Numerical Simulation
 class SNSTab:
 
     def populate_sns_tab(self):
-        scrollframe = vsf(self.sns_tab)
-        scrollframe.grid(row=0, column=0, sticky="nsew")
-        container = scrollframe.interior
-
-        self.sns_tab.grid_rowconfigure(0, weight=1)
-        self.sns_tab.grid_columnconfigure(0, weight=1)
-        container.grid_rowconfigure(0, weight=1)
-        container.grid_columnconfigure(0, weight=0, minsize=560)
-        container.grid_columnconfigure(1, weight=1)
-
-        parameters_frame = ttk.Frame(container, style='TFrame')
-        parameters_frame.grid(row=0, column=0, sticky='nsew')
-
-        self.sns_results_frame = ttk.Frame(container, style='TFrame')
-        self.sns_results_frame.grid(row=0, column=1, sticky='nsew')
+        parameters_frame, self.sns_results_frame = self.create_tab_layout(self.sns_tab)
         self.sns_results_frame.grid_rowconfigure(0, weight=0)
         self.sns_results_frame.grid_rowconfigure(2, weight=1)
         self.sns_results_frame.grid_columnconfigure(0, weight=1)
@@ -48,33 +37,38 @@ class SNSTab:
 
         self.initialize_Figure(self.sns_results_frame, (5, 5), 0, 0)
 
-        nLabel, sns_n_e = wg.create_label_entry(parameters_frame, 'n: size of the wavefront in pixels', 0, 0, textvariable=self.sns_n, padx=20)
-        pxLabel, sns_px_e = wg.create_label_entry(parameters_frame, 'Pixel size (micrometer)', 1, 0, textvariable=self.sns_pixel_size, padx=20)
-        deltaLabel, sns_delta_e = wg.create_label_entry(parameters_frame, 'delta (2*pi/wavelength * delta)', 2, 0, textvariable=self.sns_delta, padx=20)
-        betaLabel, sns_beta_e = wg.create_label_entry(parameters_frame, 'beta (2*pi/wavelength * beta)', 3, 0, textvariable=self.sns_beta, padx=20)
-        energyLabel, sns_energy_e = wg.create_label_entry(parameters_frame, 'Energy (keV)', 4, 0, textvariable=self.sns_energy, padx=20)
-        phaseStepLabel, sns_steps_e = wg.create_label_entry(parameters_frame, 'Phase steps', 5, 0, textvariable=self.sns_phase_steps, padx=20)
-        noiseLabel, sns_noise_e = wg.create_label_entry(parameters_frame, 'Noise sigma', 6, 0, textvariable=self.sns_noise_mean, padx=20)
-        stepErrLabel, sns_step_err_e = wg.create_label_entry(parameters_frame, 'Step error sigma (rad)', 7, 0, textvariable=self.sns_error_steps_mean, padx=20)
-        doseErrLabel, sns_dose_err_e = wg.create_label_entry(parameters_frame, 'Dose error sigma', 8, 0, textvariable=self.sns_error_dose_mean, padx=20)
+        grid = self.add_section(parameters_frame, "sns.grid", "Simulation grid", 0)
+        nLabel, sns_n_e = wg.create_label_entry(grid, 'Grid size n (pixels)', 0, 0, textvariable=self.sns_n, padx=20)
+        pxLabel, sns_px_e = wg.create_label_entry(grid, 'Grid pixel size (µm)', 1, 0, textvariable=self.sns_pixel_size, padx=20)
 
-        axisLabel, _ = wg.create_label_combobox(parameters_frame, 'Gradient axis', ['0', '1'], 9, 0, textvariable=self.sns_axis)
-        ToggleButton(parameters_frame, text='Enable Moire artifacts', variable=self.sns_moire).grid(row=10, column=0, pady=5)
-        moireLabel, sns_moire_e = wg.create_label_entry(parameters_frame, 'Number of Moire fringes', 11, 0, textvariable=self.sns_moire_fringes, padx=20)
-        moireProfileLabel, _ = wg.create_label_combobox(parameters_frame, 'Moire phase profile', ['linear', 'sinusoidal', 'triangular', 'square'], 12, 0, textvariable=self.sns_moire_profile)
-        moireDirectionLabel, _ = wg.create_label_combobox(parameters_frame, 'Moire direction', ['x', 'y', 'diag'], 13, 0, textvariable=self.sns_moire_direction)
-        moireScaleLabel, sns_moire_scale_e = wg.create_label_entry(parameters_frame, 'Moire phase scale', 14, 0, textvariable=self.sns_moire_phase_scale, padx=20)
-        moireOffsetLabel, sns_moire_offset_e = wg.create_label_entry(parameters_frame, 'Moire phase offset (rad)', 15, 0, textvariable=self.sns_moire_phase_offset, padx=20)
-        dfLabel, sns_df_e = wg.create_label_entry(parameters_frame, 'Dark-field strength', 16, 0, textvariable=self.sns_df_strength, padx=20)
-        ToggleButton(parameters_frame, text='Create ZIP with simulation data', variable=self.sns_zip_var).grid(row=17, column=0, pady=5)
+        optics = self.add_section(parameters_frame, "sns.optics", "Beam and material", 1)
+        energyLabel, sns_energy_e = wg.create_label_entry(optics, 'Energy (keV)', 0, 0, textvariable=self.sns_energy, padx=20)
+        deltaLabel, sns_delta_e = wg.create_label_entry(optics, 'Scaled delta, k·δ', 1, 0, textvariable=self.sns_delta, padx=20)
+        betaLabel, sns_beta_e = wg.create_label_entry(optics, 'Scaled beta, k·β', 2, 0, textvariable=self.sns_beta, padx=20)
 
-        self.sns_run_button = wg.create_button(parameters_frame, 'Run', 18, 0, command=self.RunSimpleNumerical)
-        wg.create_button(parameters_frame, 'Save preset', 19, 0, command=self.save_preset_SNS)
-        wg.create_button(parameters_frame, 'Load preset', 19, 1, command=self.load_preset_SNS)
-        wg.create_button(parameters_frame, 'Exit', 20, 0, padx=60, command=self.close_app)
+        stepping = self.add_section(parameters_frame, "sns.stepping", "Phase stepping", 2)
+        phaseStepLabel, sns_steps_e = wg.create_label_entry(stepping, 'Number of steps', 0, 0, textvariable=self.sns_phase_steps, padx=20)
+        axisLabel, _ = wg.create_label_combobox(stepping, 'Gradient axis', ['0', '1'], 1, 0, textvariable=self.sns_axis, padx=20)
 
-        layers_frame = ttk.LabelFrame(parameters_frame, text='Geometry Layer Manager', padding=(8, 6))
-        layers_frame.grid(row=21, column=0, columnspan=3, sticky='ew', padx=10, pady=(10, 4))
+        errors = self.add_section(parameters_frame, "sns.errors", "Noise and acquisition errors", 3)
+        noiseLabel, sns_noise_e = wg.create_label_entry(errors, 'Noise sigma (flat field = 1)', 0, 0, textvariable=self.sns_noise_mean, padx=20)
+        stepErrLabel, sns_step_err_e = wg.create_label_entry(errors, 'Step error sigma (rad)', 1, 0, textvariable=self.sns_error_steps_mean, padx=20)
+        doseErrLabel, sns_dose_err_e = wg.create_label_entry(errors, 'Dose error sigma (relative)', 2, 0, textvariable=self.sns_error_dose_mean, padx=20)
+        dfLabel, sns_df_e = wg.create_label_entry(errors, 'Dark-field strength (≥ 0)', 3, 0, textvariable=self.sns_df_strength, padx=20)
+
+        moire = self.add_section(parameters_frame, "sns.moire", "Moiré artifacts", 4)
+        moireToggle = ToggleButton(moire, text='Enable Moiré artifacts', variable=self.sns_moire)
+        moireToggle.grid(row=0, column=0, padx=20, pady=5, sticky='w')
+        moireLabel, sns_moire_e = wg.create_label_entry(moire, 'Number of fringes', 1, 0, textvariable=self.sns_moire_fringes, padx=20)
+        moireProfileLabel, _ = wg.create_label_combobox(moire, 'Phase profile', ['linear', 'sinusoidal', 'triangular', 'square'], 2, 0, textvariable=self.sns_moire_profile, padx=20)
+        moireDirectionLabel, _ = wg.create_label_combobox(moire, 'Direction', ['x', 'y', 'diag'], 3, 0, textvariable=self.sns_moire_direction, padx=20)
+        moireScaleLabel, sns_moire_scale_e = wg.create_label_entry(moire, 'Phase scale (rad)', 4, 0, textvariable=self.sns_moire_phase_scale, padx=20)
+        moireOffsetLabel, sns_moire_offset_e = wg.create_label_entry(moire, 'Phase offset (rad)', 5, 0, textvariable=self.sns_moire_phase_offset, padx=20)
+
+        self.sns_run_button = self.add_action_bar(self.sns_tab, self.RunSimpleNumerical, "Run the fast simulation of DPC, attenuation, dark-field and Moiré stacks",
+                                                  save_preset=self.save_preset_SNS, load_preset=self.load_preset_SNS, zip_var=self.sns_zip_var)
+
+        layers_frame = self.add_section(parameters_frame, "sns.layers", "Sample: geometry layers", 5)
         layers_frame.grid_columnconfigure(0, weight=1)
         layers_frame.grid_columnconfigure(1, weight=1)
         layers_frame.grid_columnconfigure(2, weight=1)
@@ -100,7 +94,7 @@ class SNSTab:
         layer_geo_options = sns_obj.GeometryFactory.available_geometries()
         mode_options = ['add', 'subtract']
         l_type_label, _ = wg.create_label_combobox(layers_frame, 'Layer type', layer_geo_options, 4, 0, textvariable=self.sns_layer_type)
-        self.sns_layer_type.trace_add('write', lambda *args: self._sns_update_params_tooltip())
+        self.sns_layer_type.trace_add('write', lambda *args: self._sns_on_layer_type_change())
 
         params_info_label = tk.Label(
             layers_frame, text='radius: float (micrometers)',
@@ -162,78 +156,118 @@ class SNSTab:
         self.add_tooltip(moireDirectionLabel, 'Direction used for the Moire carrier: x, y, or diagonal.')
         self.add_tooltip(moireScaleLabel, 'Amplitude scaling for the Moire phase perturbation.')
         self.add_tooltip(moireOffsetLabel, 'Global phase offset for the Moire perturbation in radians.')
-        self.add_tooltip(dfLabel, 'Strength parameter used to synthesize dark-field visibility reduction.')
-        self.add_tooltip(self.sns_run_button, 'Run fast simulation of DPC, attenuation, dark-field and Moire stacks.')
+        self.add_tooltip(dfLabel, 'Strength of the dark-field signal: the minimum visibility is exp(-strength).')
+        self.add_tooltip(noiseLabel, 'Standard deviation of the Gaussian intensity noise, relative to the flat field (= 1).')
+        self.add_tooltip(stepErrLabel, 'Standard deviation of the random error of each phase step, in radians.')
+        self.add_tooltip(doseErrLabel, 'Standard deviation of the dose fluctuation between steps, each image is scaled by exp(-error).')
+        self.add_tooltip(moireToggle, 'Green: add a Moiré phase pattern to the simulated stacks.')
 
     def RunSimpleNumerical(self):
+        """Validate the SNS inputs and start the simulation in the background."""
+        self.run_guarded(self.verify_physical_values_sns, self._start_sns_run)
+
+    def _start_sns_run(self):
+        """Build the object and collect all inputs on the main thread, then simulate in a worker."""
+        # Every Tk variable is read here: Tkinter is not thread-safe.
+        preset = self.get_SNS_preset()
+        sim_object = self._sns_build_object()
+        dark_field = self._sns_dark_field_map(sim_object)
+        axis = int(preset["axis"])
+        energy = float(preset["energy"])
+        make_zip = bool(self.sns_zip_var.get())
+        progress_cb = self.make_progress_callback("Simple Numerical simulation")
+        metadata = build_run_metadata("Simple Numerical", preset, {"pbi_distance_cm": 10.0, "pbi_magnification": 1.0})
+
         def _run():
-            if not self.verify_physical_values_sns():
-                self.set_status("Error in physical values for Simple Numerical simulation.")
-                return
-
-            sim_object = self._sns_build_object()
-            axis = int(self.sns_axis.get())
-
+            # Stage-based progress: Cancel takes effect between stages.
             dpc = sim_object.Obtain_Phase_Gradient(axis=axis)
+            progress_cb(0.2)
             attenuation = sim_object.a0_Distribution()
-            dark_field = self._sns_dark_field_map(sim_object)
-            pbi = sim_object.PBI_Theoretical_near_field(distance=10.0, energy=float(self.sns_energy.get()), M=1.0)
+            pbi = sim_object.PBI_Theoretical_near_field(distance=10.0, energy=energy, M=1.0)
+            progress_cb(0.4)
 
-            images, images_reference = sns_sim.Simulation(
-                sim_object,
-                Phase_Steps=int(self.sns_phase_steps.get()),
-                noise_mean=float(self.sns_noise_mean.get()),
-                error_steps_mean=float(self.sns_error_steps_mean.get()),
-                error_dose_mean=float(self.sns_error_dose_mean.get()),
-                Moire=bool(self.sns_moire.get()),
-                axis=axis,
-                dark_field_map=dark_field,
-                moire_fringes_count=int(self.sns_moire_fringes.get()),
-                moire_profile=self.sns_moire_profile.get(),
-                moire_direction=self.sns_moire_direction.get(),
-                moire_phase_scale=float(self.sns_moire_phase_scale.get()),
-                moire_phase_offset=float(self.sns_moire_phase_offset.get()),
-            )
-
-            self.sns_images = np.asarray(images, dtype=np.float32)
-            self.sns_images_reference = np.asarray(images_reference, dtype=np.float32)
-            self.sns_dpc = np.asarray(dpc, dtype=np.float32)
-            self.sns_attenuation = np.asarray(attenuation, dtype=np.float32)
-            self.sns_dark_field = np.asarray(dark_field, dtype=np.float32)
-            self.sns_pbi = np.asarray(pbi, dtype=np.float32)
-            self.sns_last_display = self.sns_images[0]
+            images, images_reference = sns_sim.Simulation(sim_object, Phase_Steps=int(preset["phase_steps"]), noise_mean=float(preset["noise_mean"]),
+                                                          error_steps_mean=float(preset["error_steps_mean"]), error_dose_mean=float(preset["error_dose_mean"]),
+                                                          Moire=bool(preset["moire"]), axis=axis, dark_field_map=dark_field, moire_fringes_count=int(preset["moire_fringes"]),
+                                                          moire_profile=preset["moire_profile"], moire_direction=preset["moire_direction"],
+                                                          moire_phase_scale=float(preset["moire_phase_scale"]), moire_phase_offset=float(preset["moire_phase_offset"]))
+            progress_cb(0.9)
+            results = {"images": np.asarray(images, dtype=np.float32), "images_reference": np.asarray(images_reference, dtype=np.float32),
+                       "dpc": np.asarray(dpc, dtype=np.float32), "attenuation": np.asarray(attenuation, dtype=np.float32),
+                       "dark_field": np.asarray(dark_field, dtype=np.float32), "pbi": np.asarray(pbi, dtype=np.float32)}
 
             def update_gui():
+                # Results are stored only now, so a cancelled or failed run keeps the previous ones.
+                self.sns_images = results["images"]
+                self.sns_images_reference = results["images_reference"]
+                self.sns_dpc = results["dpc"]
+                self.sns_attenuation = results["attenuation"]
+                self.sns_dark_field = results["dark_field"]
+                self.sns_pbi = results["pbi"]
+                self.sns_last_display = self.sns_images[0]
+                self.sns_metadata = metadata
+
                 self.clear_frame(self.sns_results_frame)
-                self.Plot_SNS_Results(
-                    frame=self.sns_results_frame,
-                    dpc=self.sns_dpc,
-                    attenuation=self.sns_attenuation,
-                    dark_field=self.sns_dark_field,
-                    pbi=self.sns_pbi,
-                    images=self.sns_images,
-                    images_reference=self.sns_images_reference,
-                    row=0,
-                    column=0,
-                )
+                self.Plot_SNS_Results(frame=self.sns_results_frame, dpc=self.sns_dpc, attenuation=self.sns_attenuation, dark_field=self.sns_dark_field,
+                                      pbi=self.sns_pbi, images=self.sns_images, images_reference=self.sns_images_reference, row=0, column=0)
                 save_actions = ttk.Frame(self.sns_results_frame, style='TFrame')
                 save_actions.grid(row=0, column=1, sticky='nw', padx=(6, 4), pady=(4, 2))
 
-                b_dpc = wg.create_button(save_actions, 'Save DPC image', 0, 0, command=lambda: self.save_image(self.sns_dpc))
-                b_att = wg.create_button(save_actions, 'Save attenuation image', 1, 0, command=lambda: self.save_image(self.sns_attenuation))
-                b_df = wg.create_button(save_actions, 'Save dark-field image', 2, 0, command=lambda: self.save_image(self.sns_dark_field))
-                b_obj = wg.create_button(save_actions, 'Save object stack', 3, 0, command=lambda: self.save_stack_image(self.sns_images))
-                b_ref = wg.create_button(save_actions, 'Save reference stack', 4, 0, command=lambda: self.save_stack_image(self.sns_images_reference))
+                b_dpc = wg.create_button(save_actions, 'Save DPC image', 0, 0, command=lambda: self.save_image(self.sns_dpc, self._sns_metadata_for("DPC")))
+                b_att = wg.create_button(save_actions, 'Save attenuation image', 1, 0, command=lambda: self.save_image(self.sns_attenuation, self._sns_metadata_for("attenuation")))
+                b_df = wg.create_button(save_actions, 'Save dark-field image', 2, 0, command=lambda: self.save_image(self.sns_dark_field, self._sns_metadata_for("dark-field")))
+                b_obj = wg.create_button(save_actions, 'Save object stack', 3, 0, command=lambda: self.save_stack_image(self.sns_images, self._sns_metadata_for("object stack")))
+                b_ref = wg.create_button(save_actions, 'Save reference stack', 4, 0, command=lambda: self.save_stack_image(self.sns_images_reference, self._sns_metadata_for("reference stack")))
 
                 for btn in (b_dpc, b_att, b_df, b_obj, b_ref):
                     btn.configure(width=22)
 
-                if self.sns_zip_var.get():
+                if make_zip:
                     self.export_SNS_zip()
 
             self.master.after(0, update_gui)
 
         self.run_with_error_handling(_run, "Running Simple Numerical simulation...")
+
+    def _sns_metadata_for(self, kind):
+        """Metadata of the last SNS run, with the name of the saved image added."""
+        metadata = dict(self.sns_metadata)
+        metadata["image"] = kind
+        return metadata
+
+    def get_SNS_preset(self):
+        """All SNS parameters as a JSON-serialisable dict (presets, last session, metadata)."""
+        params = self.get_SNS_config()
+        params["type"] = "SNS_SIM"
+        return params
+
+    def apply_SNS_preset(self, p):
+        """Set the SNS parameters from a preset dict, missing keys keep their current value."""
+        self.sns_n.set(p.get("n", self.sns_n.get()))
+        self.sns_pixel_size.set(p.get("pixel_size", self.sns_pixel_size.get()))
+        self.sns_delta.set(p.get("delta", self.sns_delta.get()))
+        self.sns_beta.set(p.get("beta", self.sns_beta.get()))
+        self.sns_energy.set(p.get("energy", self.sns_energy.get()))
+        self.sns_phase_steps.set(p.get("phase_steps", self.sns_phase_steps.get()))
+        self.sns_noise_mean.set(p.get("noise_mean", self.sns_noise_mean.get()))
+        self.sns_error_steps_mean.set(p.get("error_steps_mean", self.sns_error_steps_mean.get()))
+        self.sns_error_dose_mean.set(p.get("error_dose_mean", self.sns_error_dose_mean.get()))
+        self.sns_moire.set(bool(p.get("moire", self.sns_moire.get())))
+        self.sns_moire_fringes.set(p.get("moire_fringes", self.sns_moire_fringes.get()))
+        self.sns_moire_profile.set(p.get("moire_profile", self.sns_moire_profile.get()))
+        self.sns_moire_direction.set(p.get("moire_direction", self.sns_moire_direction.get()))
+        self.sns_moire_phase_scale.set(p.get("moire_phase_scale", self.sns_moire_phase_scale.get()))
+        self.sns_moire_phase_offset.set(p.get("moire_phase_offset", self.sns_moire_phase_offset.get()))
+        self.sns_axis.set(p.get("axis", self.sns_axis.get()))
+        self.sns_df_strength.set(p.get("dark_field_strength", self.sns_df_strength.get()))
+        self.sns_geometry_type.set(p.get("geometry_type", self.sns_geometry_type.get()))
+        self.sns_geometry_params.set(p.get("geometry_params", self.sns_geometry_params.get()))
+        self.sns_scene_json_path.set(p.get("scene_json", self.sns_scene_json_path.get()))
+        loaded_layers = p.get("layers", self.sns_layers_data)
+        self.sns_layers_data = loaded_layers if isinstance(loaded_layers, list) else []
+        self.sns_selected_layer_index = None
+        self._sns_refresh_layers_listbox()
+        self._sns_update_params_tooltip()
 
     def get_SNS_config(self):
         return {
@@ -261,47 +295,25 @@ class SNSTab:
         }
 
     def save_preset_SNS(self):
-        params = self.get_SNS_config()
-        params["type"] = "SNS_SIM"
-        filename = asksaveasfilename(defaultextension=".json")
+        """Ask for a file and save the SNS parameters as a JSON preset."""
+        filename = asksaveasfilename(defaultextension=".json", filetypes=[("JSON files", "*.json")])
         if filename:
-            with open(filename, "w", encoding="utf-8") as f:
-                json.dump(params, f, indent=4)
+            write_json(filename, self.get_SNS_preset())
+            self.add_recent_preset(filename)
             self.set_status("SNS preset saved successfully.")
 
     def load_preset_SNS(self):
+        """Ask for a JSON preset and load it into the SNS tab."""
         filename = askopenfilename(filetypes=[("JSON files", "*.json")])
         if not filename:
             return
-
-        with open(filename, "r", encoding="utf-8") as f:
-            p = json.load(f)
-
-        self.sns_n.set(p.get("n", self.sns_n.get()))
-        self.sns_pixel_size.set(p.get("pixel_size", self.sns_pixel_size.get()))
-        self.sns_delta.set(p.get("delta", self.sns_delta.get()))
-        self.sns_beta.set(p.get("beta", self.sns_beta.get()))
-        self.sns_energy.set(p.get("energy", self.sns_energy.get()))
-        self.sns_phase_steps.set(p.get("phase_steps", self.sns_phase_steps.get()))
-        self.sns_noise_mean.set(p.get("noise_mean", self.sns_noise_mean.get()))
-        self.sns_error_steps_mean.set(p.get("error_steps_mean", self.sns_error_steps_mean.get()))
-        self.sns_error_dose_mean.set(p.get("error_dose_mean", self.sns_error_dose_mean.get()))
-        self.sns_moire.set(bool(p.get("moire", self.sns_moire.get())))
-        self.sns_moire_fringes.set(p.get("moire_fringes", self.sns_moire_fringes.get()))
-        self.sns_moire_profile.set(p.get("moire_profile", self.sns_moire_profile.get()))
-        self.sns_moire_direction.set(p.get("moire_direction", self.sns_moire_direction.get()))
-        self.sns_moire_phase_scale.set(p.get("moire_phase_scale", self.sns_moire_phase_scale.get()))
-        self.sns_moire_phase_offset.set(p.get("moire_phase_offset", self.sns_moire_phase_offset.get()))
-        self.sns_axis.set(p.get("axis", self.sns_axis.get()))
-        self.sns_df_strength.set(p.get("dark_field_strength", self.sns_df_strength.get()))
-        self.sns_geometry_type.set(p.get("geometry_type", self.sns_geometry_type.get()))
-        self.sns_geometry_params.set(p.get("geometry_params", self.sns_geometry_params.get()))
-        self.sns_scene_json_path.set(p.get("scene_json", self.sns_scene_json_path.get()))
-        loaded_layers = p.get("layers", [])
-        self.sns_layers_data = loaded_layers if isinstance(loaded_layers, list) else []
-        self.sns_selected_layer_index = None
-        self._sns_refresh_layers_listbox()
-        self._sns_update_params_tooltip()
+        try:
+            with open(filename, "r", encoding="utf-8") as f:
+                self.apply_SNS_preset(json.load(f))
+            self.add_recent_preset(filename)
+        except Exception as exc:
+            messagebox.showerror("Invalid preset", f"The preset could not be loaded:\n{exc}")
+            return
         self.set_status("SNS preset loaded successfully.")
 
     def browse_sns_scene_json(self):
@@ -317,8 +329,9 @@ class SNSTab:
         if not zip_path:
             return
 
-        config_json = json.dumps(self.get_SNS_config(), indent=2)
-        timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        metadata = self.sns_metadata or build_run_metadata("Simple Numerical", self.get_SNS_preset())
+        config_json = json.dumps(metadata, indent=2)
+        timestamp = metadata["timestamp"]
 
         with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("sns_config.json", config_json)
@@ -368,35 +381,65 @@ class SNSTab:
             return False
         return True
 
+    # Example values (µm) that give a visible object on the default grid, for every geometry.
+    # Parameters not listed here keep their default (see GeometryFactory.GEOMETRY_PARAMETERS).
+    _SNS_EXAMPLE_PARAMS = {
+        'sphere': {'radius': 120.0},
+        'disk': {'radius': 120.0},
+        'cylinder': {'outer_radius': 90.0, 'inner_radius': 0.0, 'Orientation': 'Vertical'},
+        'wedge': {'width': 140.0, 'thickness': 80.0},
+        'ellipsoid': {'radius_x': 100.0, 'radius_y': 60.0, 'radius_z': 45.0},
+        'rectangle': {'width': 180.0, 'height': 80.0, 'thickness': 20.0},
+        'gaussian_lens': {'sigma_x': 20.0, 'sigma_y': 20.0, 'peak_thickness': 12.0},
+        'sinusoidal_grating': {'period': 40.0, 'mean_thickness': 3.0, 'modulation': 0.5, 'axis': 'x', 'phase': 0.0},
+    }
+
     def _sns_default_params_for_type(self, geometry_type):
-        defaults = {
-            'sphere': {'radius': 120.0},
-            'cylinder': {'outer_radius': 90.0, 'inner_radius': 0.0, 'Orientation': 'Vertical'},
-            'wedge': {'width': 140.0, 'thickness': 80.0},
-            'ellipsoid': {'radius_x': 100.0, 'radius_y': 60.0, 'radius_z': 45.0},
-            'rectangle': {'width': 180.0, 'height': 80.0, 'thickness': 20.0},
-            'gaussian_lens': {'sigma_x': 20.0, 'sigma_y': 20.0, 'peak_thickness': 12.0},
-            'sinusoidal_grating': {'period': 40.0, 'mean_thickness': 3.0, 'modulation': 0.5, 'axis': 'x', 'phase': 0.0},
-        }
-        return defaults.get(geometry_type, {})
+        """Editable example parameters for a layer type (always valid for that geometry)."""
+        key = geometry_type.strip().lower()
+        if key in self._SNS_EXAMPLE_PARAMS:
+            return dict(self._SNS_EXAMPLE_PARAMS[key])
+        return {}
 
     def _sns_get_params_description(self, geometry_type):
-        descriptions = {
-            'sphere': "radius: float (micrometers)",
-            'cylinder': "outer_radius, inner_radius, Orientation",
-            'wedge': "width, thickness",
-            'ellipsoid': "radius_x, radius_y, radius_z",
-            'rectangle': "width, height, thickness",
-            'gaussian_lens': "sigma_x, sigma_y, peak_thickness",
-            'sinusoidal_grating': "period, mean_thickness, modulation, axis, phase",
-        }
-        return descriptions.get(geometry_type.lower(), "Unknown geometry type.")
+        """Short help listing the parameters of a geometry (from the table in src, so it stays up to date)."""
+        try:
+            accepted = sns_obj.GeometryFactory.geometry_parameters(geometry_type.strip().lower())
+        except ValueError:
+            return "Unknown geometry type."
+
+        text = "Required: " + ", ".join(accepted['required'])
+        optional = []
+        for name, default in accepted['optional'].items():
+            optional.append(f"{name}={default!r}")
+        if optional:
+            text += ".  Optional: " + ", ".join(optional)
+        return text + ".  Lengths in µm, angles in degrees."
 
     def _sns_update_params_tooltip(self):
         gtype = self.sns_layer_type.get().strip().lower()
         desc = self._sns_get_params_description(gtype)
         if hasattr(self, 'sns_params_info_label'):
             self.sns_params_info_label.config(text=desc)
+
+    def _sns_on_layer_type_change(self):
+        """
+        Keep the parameters consistent with the selected layer type.
+
+        Changing e.g. from 'sphere' to 'cylinder' used to keep {"radius": ...}, which is not a
+        cylinder parameter and made Run fail. If the current parameters do not fit the new type,
+        they are replaced by valid example values.
+        """
+        self._sns_update_params_tooltip()
+        gtype = self.sns_layer_type.get().strip().lower()
+        ok, params = self._sns_validate_params_json(self.sns_layer_params.get().strip())
+        try:
+            if ok:
+                sns_obj.GeometryFactory.check_parameters(gtype, params)
+                return
+        except ValueError:
+            pass
+        self.sns_layer_params.set(json.dumps(self._sns_default_params_for_type(gtype)))
 
     def _sns_set_default_params_for_layer_type(self):
         gtype = self.sns_layer_type.get().strip().lower()
@@ -489,6 +532,7 @@ class SNSTab:
         success, msg = self._sns_validate_parameter_values(layer_type, params)
         if not success:
             raise ValueError(msg)
+        sns_obj.GeometryFactory.check_parameters(layer_type, params)
 
         return {
             'type': layer_type,
@@ -556,6 +600,7 @@ class SNSTab:
         if not (0 <= self.sns_selected_layer_index < len(self.sns_layers_data)):
             return
         del self.sns_layers_data[self.sns_selected_layer_index]
+        self.sns_scene_json_path.set('')
         if not self.sns_layers_data:
             self.sns_selected_layer_index = None
         else:
@@ -599,6 +644,7 @@ class SNSTab:
         try:
             cfg = sns_obj.GeometryFactory.load_config_json(scene_path)
             objects = cfg.get('objects', [])
+            
             if not isinstance(objects, list):
                 raise ValueError("'objects' must be a list in scene JSON.")
             self.sns_layers_data = objects
@@ -665,7 +711,7 @@ class SNSTab:
                     angle_deg=float(transform.get('angle_deg', 0.0)),
                     order=1,
                 )
-
+                transformed *= float(layer.get('scale', 1.0))
                 if mode == 'add':
                     thickness_map += transformed
                     phase_map += layer_delta * transformed
@@ -774,4 +820,6 @@ class SNSTab:
 
         canvas = FigureCanvasTkAgg(fig, master=frame)
         canvas.draw()
+        keep_only_last_image(canvas)
+        enable_image_analysis(canvas, self.master, lambda: float(self.sns_pixel_size.get()))
         canvas.get_tk_widget().grid(row=row, column=column, columnspan=1, padx=5, pady=4, sticky='nw')

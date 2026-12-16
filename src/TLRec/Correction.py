@@ -10,12 +10,7 @@ except Exception as err:
         return decorator
 
 def calculate_C_matrix(images, xp=np):
-    """Compute the covariance-like matrix C = images @ images.T.
 
-    This is the single expensive step of the phase-step correction (one big matmul
-    contracted over all pixels), so it is the part that benefits from running on GPU.
-    Pass xp=cupy to run it on GPU; the resulting C then stays resident there.
-    """
     if len(images.shape) == 3:
         (z,y,x) = images.shape
         images_2d = images.reshape(z, -1).astype(xp.float64, copy=False)
@@ -71,10 +66,8 @@ def Improve_reconstruction_minimization_dose_steps(variable, C):
 
 
 def GramSchmidt_xp(A, xp):
-    """Backend-agnostic Gram-Schmidt used on GPU (the @njit GramSchmidt above is used on CPU).
-
-    A is tiny (num_phase_steps x 3), so the plain Python loop here is negligible
-    compared to the cost of the C matrix multiplications below.
+    """
+    Gram-Schmidt used on GPU (the @njit GramSchmidt above is used on CPU).
     """
     (y,x) = A.shape
     U = xp.zeros((y,x), dtype=xp.float64)
@@ -89,10 +82,8 @@ def GramSchmidt_xp(A, xp):
 
 
 def Improve_reconstruction_minimization_steps_xp(errors, C, xp):
-    """Backend-agnostic version of Improve_reconstruction_minimization_steps.
-
-    Used when C already lives on GPU: only the small `errors` vector crosses the
-    CPU/GPU boundary at each optimizer iteration, while the C matmuls stay on GPU.
+    """
+    GPU version of Improve_reconstruction_minimization_steps.
     """
     M = C.shape[0]
     errors = xp.asarray(errors)

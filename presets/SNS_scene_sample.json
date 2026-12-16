@@ -42,7 +42,7 @@
         "peak_thickness": 14.0,
         "center": [-55.0, 35.0]
       },
-      "mode": "max"
+      "mode": "add"
     },
     {
       "type": "sinusoidal_grating",

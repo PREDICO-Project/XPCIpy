@@ -96,6 +96,22 @@ The detector is responsible for recording the propagated intensity and downsampl
 
 The detector parameters (pixel size, PSF width, noise type) can be adjusted in the **Detector** class, allowing users to explore how detector performance influences image quality.
 
+**Spectral response.** In polychromatic simulations each energy is weighted by what the detector really records:
+- `detector_type="counting"` (default): every absorbed photon counts the same, weight $S(E)\,\eta(E)$.
+- `detector_type="integrating"`: the signal is the deposited energy, weight $E\,S(E)\,\eta(E)$.
+- `scintillator_material` and `scintillator_thickness` (µm) give the absorbed fraction $\eta(E) = 1 - e^{-\mu(E) t}$, with $\mu = 4\pi\beta/\lambda$ from the material tables. Without scintillator $\eta = 1$ (previous behaviour).
+
+The spectral response is applied for both `Ideal` and `Realistic` images (it is part of the physics, not of the spatial detector model). The weights are normalized, so a flat field is still 1, the Poisson noise uses the detected photons $N_0 \cdot QE \cdot \bar{\eta}$.
+
+**Flat panel detectors (a-Se and CsI).** `detector_type="direct"` (a-Se) and `detector_type="indirect"` (CsI) follow the models of A. Sengupta *et al.*, "Computational models of direct and indirect X-ray breast imaging detectors for in silico trials", Med. Phys. 49, 6856 (2022), https://doi.org/10.1002/mp.15935. In `Realistic` mode:
+1. The absorbed photons have Poisson noise and the energy of the absorbed spectrum.
+2. CsI: the light spreads as a Lorentzian with a FWHM that grows with the distance to the photodiode, and only part of it is collected (5 depth layers).
+3. Binning to the detector pixel. a-Se: optional 3x3 crosstalk (`crosstalk_alpha`, `crosstalk_beta`).
+4. Conversion to electron-hole pairs ($W_0$ = 50 eV) or optical photons ($\gamma$ = 16 eV) with Swank noise, plus the electronic noise `electronic_noise` (5200 e RMS), with the equations of the paper.
+5. The pixel value is divided by the mean flat field signal, so a flat field is 1.
+
+They need a sensor material and thickness (`aSe` 200 µm or `CsI` 250 µm in the paper) and `spectral_weights()` (called by the experiments). The noise type selects the noise: `"poisson"` quantum noise, `"gaussian"` conversion and electronic noise, `"poisson+gaussian"` both. K-fluorescence is not modelled. See `docs/source/detector_model.rst` and `Notebooks/Validation.ipynb`.
+
 ## Contact
 If there is any doubt please contact at the following e-mail: vicsan05@ucm.es
 

@@ -2,10 +2,20 @@ import numpy as np
 #from skimage.transform import resize, downscale_local_mean
 from scipy.ndimage import zoom, gaussian_filter
 from scipy.interpolate import interp1d
+from scipy.ndimage import convolve
+from src.PCSim.material import make_material
 
-# TODO: Finish the detector response 
+# Detector types:
+#  "counting": photon counting, each absorbed photon counts 1
+#  "integrating": generic energy integrating, double Gaussian PSF or measured MTF
+#  "direct": a-Se flat panel of Sengupta et al., Med. Phys. 49, 6856 (2022)
+#  "indirect": CsI flat panel of Sengupta et al., Med. Phys. 49, 6856 (2022)
+DETECTOR_TYPES = ("counting", "integrating", "direct", "indirect")
+
 class Detector():
-    def __init__(self, Image_option, pixel_size_detector, FWHM_detector, noise_type, pixel_size, gaussian_sigma=0.0, N0 = 1e5, QE =1.0, random_seed=None):
+    def __init__(self, Image_option, pixel_size_detector, FWHM_detector, noise_type, pixel_size, gaussian_sigma=0.0, N0 = 1e5, QE =1.0, random_seed=None,
+                 detector_type="counting", scintillator_material=None, scintillator_thickness=0.0,
+                 electronic_noise=5200.0, crosstalk_alpha=0.0, crosstalk_beta=0.0, photodiode_efficiency=1.0):
         self.Image_option = Image_option # "Ideal" or "Realistic"
         self.pixel_size_detector = float(pixel_size) if pixel_size_detector is None else float(pixel_size_detector) # microns, µm
         self.FWHM_detector = FWHM_detector # microns,µm
@@ -13,20 +23,47 @@ class Detector():
         self.pixel_size = pixel_size #microns per pixel of the input grid
         self.gaussian_sigma = gaussian_sigma # Standard deviation for Gaussian noise
         self.N0 = N0 # Number of photons per pixel
-        self.QE = QE # Future Quantum efficiency
+        self.QE = QE # Quantum efficiency
+        if detector_type not in DETECTOR_TYPES:
+            raise ValueError("detector_type must be 'counting', 'integrating', 'direct' or 'indirect'.")
+        self.detector_type = detector_type
+        self.scintillator_material = scintillator_material # None means all photons are absorbed
+        self.scintillator_thickness = scintillator_thickness # microns
+        if self.is_flat_panel() and (scintillator_material is None or scintillator_thickness <= 0):
+            raise ValueError("The direct (a-Se) and indirect (CsI) detectors need a sensor material and a thickness > 0.")
+        self.QE_spectrum = 1.0 # quantum efficiency
+        self.spectrum_energies = None # keV, set by spectral_weights()
+        self.spectrum_intensities = None # incident spectrum normalized to sum 1
+
+        # Flat panel model of Sengupta et al. (2022), parameters of Table 2
+        self.electronic_noise = electronic_noise # electrons RMS per pixel
+        self.crosstalk_alpha = crosstalk_alpha # fraction of the signal in each diagonal pixel (direct)
+        self.crosstalk_beta = crosstalk_beta # fraction of the signal in each adjacent pixel (direct)
+        self.photodiode_efficiency = photodiode_efficiency # optical photons to electrons (indirect)
+        if detector_type == "indirect":
+            self.conversion_energy = 16.0 # eV per optical photon in CsI (gamma)
+        else:
+            self.conversion_energy = 50.0 # eV per electron-hole pair in a-Se (W0)
+        self.swank_factor = 0.99
+        self.lorentz_g0 = 0.17 # FWHM of the optical spread = g0*z + g1 (Eq. 9)
+        self.lorentz_g1 = 15.44 # um
+        self.collection_b0 = -0.0029 # collected fraction = b0*z + b1, z in um (Eq. 10)
+        self.collection_b1 = 0.9164
+        self.kernel_radius = 125.0 # um, size of the optical PSF
+        self.n_depth_layers = 5 # depths of interaction used for the optical PSF
         self.random_seed = random_seed
         self._rng = np.random.default_rng(random_seed)
         # Custom MTF (set via set_custom_MTF)
         self._custom_mtf_freq = None
         self._custom_mtf_values = None
+        # OTF of the last blur: the same one is applied to every image of a phase-stepping scan
+        self.saved_otf = None
+        self.saved_otf_key = None
 
     def set_custom_MTF(self, freq, mtf):
         """
         Store a user-measured 1D radial MTF to replace the analytical double-Gaussian PSF.
-
-        When set, all blurring operations use this MTF instead of FWHM_detector.
-        Use clear_custom_MTF() to revert to the analytical model.
-
+        
         Parameters
         ----------
         freq : array-like
@@ -53,11 +90,152 @@ class Detector():
             raise ValueError("mtf values must be in [0, 1].")
         self._custom_mtf_freq = freq
         self._custom_mtf_values = np.clip(mtf, 0.0, 1.0)
+        self.saved_otf_key = None
 
     def clear_custom_MTF(self):
         """Remove the custom MTF and revert to the analytical double-Gaussian PSF."""
         self._custom_mtf_freq = None
         self._custom_mtf_values = None
+        self.saved_otf_key = None# the PSF changed
+
+    def is_flat_panel(self):
+        """True for the direct (a-Se) and indirect (CsI) models of Sengupta et al. (2022)."""
+        return self.detector_type in ("direct", "indirect")
+
+    def attenuation_coefficient(self, energies):
+        """Linear attenuation coefficient mu = 4 pi beta / lambda of the scintillator, in 1/um."""
+        energies = np.asarray(energies, dtype=float)
+        beta = -np.imag(make_material(self.scintillator_material, energies))
+        wavelength = 1.23984193/(1000*energies) # in um
+        return 4*np.pi*beta/wavelength
+
+    def absorption_efficiency(self, energies):
+        """
+        Fraction of photons absorbed in the scintillator, 1 - exp(-mu t).
+
+        Args:
+            energies (np.ndarray): energies in keV.
+
+        Returns:
+            np.ndarray: absorbed fraction for each energy (1 if there is no scintillator).
+        """
+        energies = np.asarray(energies, dtype=float)
+        if self.scintillator_material is None or self.scintillator_thickness <= 0:
+            return np.ones_like(energies)
+        mu = self.attenuation_coefficient(energies)
+        return 1 - np.exp(-mu*self.scintillator_thickness)
+
+    def spectral_weights(self, energies, intensities):
+        """
+        Weight of each energy in the detected image.
+
+        Args:
+            energies (np.ndarray): energies in keV.
+            intensities (np.ndarray): incident spectrum (number of photons per energy).
+
+        Returns:
+            np.ndarray: weights normalized to sum 1, so a flat field is still 1.
+        """
+        energies = np.asarray(energies, dtype=float)
+        intensities = np.asarray(intensities, dtype=float)
+        absorbed = intensities*self.absorption_efficiency(energies)
+        if np.sum(absorbed) <= 0:
+            raise ValueError("The scintillator does not absorb any photon of the spectrum.")
+        self.QE_spectrum = float(np.sum(absorbed)/np.sum(intensities))
+        
+        self.spectrum_energies = energies
+        self.spectrum_intensities = intensities/np.sum(intensities)
+        self.saved_otf_key = None # the optical PSF depends on the spectrum
+        if self.detector_type == "counting":
+            weights = absorbed
+        else:
+            weights = absorbed*energies # signal is proportional to the deposited energy
+        return weights/np.sum(weights)
+
+    def check_spectrum(self):
+        """Raise an error if spectral_weights() was not called (needed by the flat panel models)."""
+        if self.spectrum_energies is None:
+            raise ValueError("Call spectral_weights(energies, intensities) before using a direct or indirect detector.")
+
+    def mean_absorbed_energy(self):
+        """
+        Mean energy of the absorbed photons and its standard deviation.
+
+        Returns:
+            tuple: (mean, sigma) in keV.
+        """
+        self.check_spectrum()
+        absorbed = self.spectrum_intensities*self.absorption_efficiency(self.spectrum_energies)
+        absorbed = absorbed/np.sum(absorbed)
+        mean = np.sum(absorbed*self.spectrum_energies)
+        sigma = np.sqrt(np.sum(absorbed*(self.spectrum_energies - mean)**2))
+        return float(mean), float(sigma)
+
+    def collection_efficiency(self, z):
+        """Fraction of optical photons collected by the photodiode, z = height above the photodiode in um (Eq. 10)."""
+        # Eq. 10 of Sengupta et al. 2022: collection = b0*z + b1, clipped to [0, 1]
+        return np.clip(self.collection_b0*z + self.collection_b1, 0.0, 1.0)
+
+    def depth_layers(self):
+        """
+        Depth of interaction in the scintillator for the indirect detector.
+
+        Returns:
+            tuple: (z, weights). z: height of the centre of each layer above the photodiode in um.
+            weights: fraction of the deposited energy in each layer (sum 1).
+        """
+        self.check_spectrum()
+        thickness = self.scintillator_thickness
+        depth = np.linspace(0, thickness, self.n_depth_layers + 1)
+        z = thickness - (depth[:-1] + depth[1:])/2
+        mu = self.attenuation_coefficient(self.spectrum_energies)
+        weights = np.zeros(self.n_depth_layers)
+        for i in range(self.n_depth_layers):
+            absorbed = self.spectrum_intensities*(np.exp(-mu*depth[i]) - np.exp(-mu*depth[i+1]))
+            weights[i] = np.sum(absorbed*self.spectrum_energies)
+        return z, weights/np.sum(weights)
+
+    def optical_PSF(self, height, width, current_pixel_size):
+        """
+        Optical spread of the indirect (CsI) detector, averaged over the depth of interaction.
+
+        For each depth z the spread is a Lorentzian 1/(1 + c1^2 r^2) with c1 = 2/(g0 z + g1),
+        normalized and multiplied by the collected fraction (Eqs. 8-12 of Sengupta et al. 2022).
+        The layers are weighted with the energy deposited in each one.
+
+        Args:
+            height, width (int): size of the PSF in pixels.
+            current_pixel_size (float): pixel size in um.
+
+        Returns:
+            tuple: (psf, collection). psf: 2D kernel normalized to sum 1, centred at (height//2, width//2).
+            collection: mean fraction of optical photons collected by the photodiode.
+        """
+        z, weights = self.depth_layers()
+        y = (np.arange(height) - height//2)*current_pixel_size
+        x = (np.arange(width) - width//2)*current_pixel_size
+        X, Y = np.meshgrid(x, y)
+        r2 = X**2 + Y**2
+        inside = r2 <= self.kernel_radius**2
+
+        psf = np.zeros((height, width))
+        for i in range(len(z)):
+            fwhm = self.lorentz_g0*z[i] + self.lorentz_g1 # Eq. 9
+            c1 = 2/fwhm
+            lorentz = inside/(1 + c1**2*r2) # Eq. 8
+            psf += weights[i]*self.collection_efficiency(z[i])*lorentz/np.sum(lorentz) # Eqs. 11-12
+        return psf/np.sum(psf), self.mean_collection()
+
+    def mean_collection(self):
+        """Mean fraction of optical photons collected by the indirect detector."""
+        z, weights = self.depth_layers()
+        return float(np.sum(weights*self.collection_efficiency(z)))
+
+    def crosstalk_kernel(self):
+        """3x3 crosstalk kernel between detector pixels of the direct detector (Eq. 6)."""
+        a = self.crosstalk_alpha
+        b = self.crosstalk_beta
+        return np.array([[a, b, a], [b, 1 - 4*(a + b), b], [a, b, a]])
 
     def set_random_seed(self, random_seed=None):
         """Set or reset the detector RNG seed for reproducible noise."""
@@ -67,6 +245,7 @@ class Detector():
     def PSF(self, height, width, current_pixel_size=None):
         """
         Separable 2-Gaussian PSF. Returns a (height, width) kernel normalized to sum=1.
+        For the indirect detector it is the optical PSF of CsI, for the direct one no blur (a delta).
 
         Parameters
         ----------
@@ -78,7 +257,14 @@ class Detector():
         if current_pixel_size is None:
             current_pixel_size = self.pixel_size
 
-        # If the user provided a measured MTF, build the PSF from it
+        # Flat panel models: optical spread of CsI, no spread in a-Se
+        if self.detector_type == "indirect":
+            return self.optical_PSF(height, width, current_pixel_size)[0]
+        if self.detector_type == "direct":
+            psf = np.zeros((height, width), dtype=float)
+            psf[height // 2, width // 2] = 1.0
+            return psf
+
         if self._custom_mtf_freq is not None:
             return self._psf_from_custom_mtf(height, width, current_pixel_size)
 
@@ -126,8 +312,6 @@ class Detector():
         FX, FY = np.meshgrid(fx, fy)
         r_2d = np.sqrt(FX ** 2 + FY ** 2)
 
-        # Interpolate the 1D MTF onto the 2D radial grid
-        # Beyond the measured range → 0 (no transfer)
         interp = interp1d(
             self._custom_mtf_freq,
             self._custom_mtf_values,
@@ -137,8 +321,6 @@ class Detector():
         )
         mtf_2d = interp(r_2d)
 
-        # Assume real, symmetric OTF (zero phase): OTF = MTF
-        # IFFT to recover PSF; ifftshift to place DC at [0,0] for numpy's convention
         otf_centred = np.fft.ifftshift(mtf_2d)
         psf = np.fft.ifft2(otf_centred).real
         psf = np.fft.fftshift(psf)
@@ -172,16 +354,14 @@ class Detector():
 
         if image.ndim == 2:
             H, W = image.shape
-            psf = self.PSF(H, W, current_pixel_size=current_pixel_size)
-            otf = np.fft.fft2(np.fft.ifftshift(psf)) # Optical Transfer Function
+            otf = self.detector_OTF(H, W, current_pixel_size)
             img_ft = np.fft.fft2(image)
             blurred = np.fft.ifft2(img_ft * otf).real
             return blurred
 
         elif image.ndim == 3:
             Z, H, W = image.shape
-            psf = self.PSF(H, W, current_pixel_size=current_pixel_size)
-            otf = np.fft.fft2(np.fft.ifftshift(psf)) # Optical Transfer Function
+            otf = self.detector_OTF(H, W, current_pixel_size)
             out = np.empty_like(image, dtype=float)
             for k in range(Z):
                 img_ft = np.fft.fft2(image[k])
@@ -189,8 +369,17 @@ class Detector():
             return out
 
         else:
-            raise ValueError("image must be 2D or 3D (Z,H,W).")      
+            raise ValueError("image must be 2D or 3D (Z,H,W).")
           
+    def detector_OTF(self, H, W, current_pixel_size):
+        """Optical Transfer Function of the detector blur."""
+        key = (H, W, current_pixel_size, self.FWHM_detector, self.detector_type)
+        if self.saved_otf_key != key:
+            psf = self.PSF(H, W, current_pixel_size=current_pixel_size)
+            self.saved_otf = np.fft.fft2(np.fft.ifftshift(psf))
+            self.saved_otf_key = key
+        return self.saved_otf
+
     def add_noise(self, image):
         """
         Add Gaussian, Poisson, or combined Poisson+Gaussian noise.
@@ -215,12 +404,13 @@ class Detector():
 
         if use_poisson:
             if self.N0 <= 0:
-                raise ValueError("N0 must be greater than 0 for Poisson noise.")
+                raise ValueError("N0 must be greater than 0.")
             if self.QE <= 0:
-                raise ValueError("QE must be greater than 0 for Poisson noise.")
-            counts = out * self.N0 * self.QE
+                raise ValueError("QE must be greater than 0.")
+            detected = self.N0 * self.QE * self.QE_spectrum
+            counts = out * detected
             counts = self._rng.poisson(np.clip(counts, 0, None))
-            out = counts / (self.N0 * self.QE)
+            out = counts / detected
 
         # Gaussian noise
         if use_gaussian:
@@ -299,6 +489,11 @@ class Detector():
             return out
 
         # Realistic
+        if self.is_flat_panel():
+            if image.ndim == 3:
+                return np.stack([self.apply_flat_panel(image[k], current_pixel_size) for k in range(image.shape[0])], axis=0)
+            return self.apply_flat_panel(image, current_pixel_size)
+
         blurred = self.PSF_blurr(image, current_pixel_size=current_pixel_size)
         down = self.downsample_image(blurred, current_pixel_size=current_pixel_size)
         
@@ -307,6 +502,109 @@ class Detector():
             return down
         return self.add_noise(down)
 
+
+    def noise_options(self):
+        """Return (use_poisson, use_gaussian) from noise_type."""
+        if self.noise_type is None:
+            return False, False
+        noise = self.noise_type.lower()
+        if noise not in ("poisson", "gaussian", "poisson+gaussian", "gaussian+poisson"):
+            raise ValueError("Unknown noise_type. Use 'gaussian', 'poisson', 'poisson+gaussian', or None.")
+        return "poisson" in noise, "gaussian" in noise
+
+    def deposited_energy(self, mean_photons):
+        """
+        Energy deposited by a random number of absorbed photons (like a Monte Carlo simulation).
+
+        Args:
+            mean_photons (np.ndarray): mean number of absorbed photons per pixel.
+
+        Returns:
+            np.ndarray: deposited energy per pixel in keV.
+        """
+        mean_energy, sigma_energy = self.mean_absorbed_energy()
+        photons = self._rng.poisson(np.clip(mean_photons, 0, None))
+        spread = np.sqrt(photons)*sigma_energy*self._rng.standard_normal(photons.shape)
+        return photons*mean_energy + spread
+
+    def energy_to_charge(self, energy, add_noise):
+        """
+        Convert the deposited energy to the pixel value in electrons (Sengupta et al. 2022)::
+
+            Direct (a-Se), Eqs. 2, 4 and 5:
+                mu_ehp = E/W0, sigma_ehp = sqrt(E/W0 * sqrt(1/As - 1))
+            Indirect (CsI), Eqs. 14-17:
+                mu_op = E/gamma, sigma_op = sqrt(E/gamma * sqrt(1/As - 1))
+                mu_ehp = eta*mu_op, sigma_ehp = sigma_op + sqrt(mu_ehp)
+            Both: sigma_d = sigma_ehp + Ne and PV = mu_ehp + g0*sigma_d, g0 a standard normal number.
+
+        The standard deviations are added (not the variances), as in the paper.
+
+        Args:
+            energy (np.ndarray): deposited energy per pixel in keV (collected energy for CsI).
+            add_noise (bool): True to add the conversion (Swank) and electronic noise.
+
+        Returns:
+            np.ndarray: pixel value in electrons.
+        """
+        quanta = np.clip(energy, 0, None)*1000/self.conversion_energy # eV / eV per quantum
+        if self.detector_type == "indirect":
+            charge = self.photodiode_efficiency*quanta
+        else:
+            charge = quanta
+        if not add_noise:
+            return charge
+        sigma = np.sqrt(quanta*np.sqrt(1/self.swank_factor - 1))
+        if self.detector_type == "indirect":
+            sigma = sigma + np.sqrt(charge) # (Eq. 15)
+        sigma = sigma + self.electronic_noise
+        return charge + self._rng.standard_normal(charge.shape)*sigma
+
+    def apply_flat_panel(self, image, current_pixel_size):
+        """
+        Direct (a-Se) or indirect (CsI) flat panel detector of Sengupta et al., Med. Phys. 49, 6856 (2022).
+
+        Steps: absorbed photons (Poisson) -> optical spread of CsI -> pixel binning -> crosstalk of a-Se
+        -> conversion to electrons with Swank and electronic noise. noise_type selects the noise:
+        'poisson' = quantum noise, 'gaussian' = conversion and electronic noise, both, or None.
+        N0 is the number of incident photons per detector pixel in the flat field.
+
+        Args:
+            image (np.ndarray): 2D intensity normalized to the flat field (= 1).
+            current_pixel_size (float): pixel size of image in um.
+
+        Returns:
+            np.ndarray: image at the detector pixel size, divided by the mean flat field signal (flat field = 1).
+        """
+        use_poisson, use_gaussian = self.noise_options()
+        mean_energy = self.mean_absorbed_energy()[0]
+        photons = self.N0*self.QE*self.QE_spectrum # absorbed photons per detector pixel in the flat field
+        if photons <= 0:
+            raise ValueError("N0 and QE must be greater than 0.")
+
+        if self.detector_type == "indirect":
+            # Quantum noise before the optical spread, so the noise is also blurred
+            if use_poisson:
+                area = (current_pixel_size/self.pixel_size_detector)**2 # area of one pixel of image, in detector pixels
+                energy = self.deposited_energy(image*photons*area)/area
+            else:
+                energy = image*photons*mean_energy
+            collection = self.mean_collection()
+            energy = self.PSF_blurr(energy, current_pixel_size=current_pixel_size)*collection
+            energy = self.downsample_image(energy, current_pixel_size=current_pixel_size)
+        else:
+            collection = 1.0
+            down = self.downsample_image(image, current_pixel_size=current_pixel_size)
+            if use_poisson:
+                energy = self.deposited_energy(down*photons)
+            else:
+                energy = down*photons*mean_energy
+            if self.crosstalk_alpha != 0 or self.crosstalk_beta != 0:
+                energy = convolve(energy, self.crosstalk_kernel(), mode="reflect") # Eq. 7
+
+        signal = self.energy_to_charge(energy, use_gaussian)
+        flat_signal = self.energy_to_charge(np.array(photons*mean_energy*collection), False)
+        return signal/flat_signal
 
     def _resize_linear_reflect(self, image, new_shape):
         new_h, new_w = new_shape
@@ -326,6 +624,7 @@ class Detector():
     def compute_MTF(self, pixel_size=None, n_pts=512):
         """
         Compute the radially averaged Modulation Transfer Function (MTF) from the detector PSF.
+        For the direct detector it includes the pixel crosstalk. The pixel aperture is not included.
 
         Parameters
         ----------
@@ -362,6 +661,16 @@ class Detector():
         y_idx, x_idx = np.mgrid[0:n_pts, 0:n_pts]
         r_px = np.sqrt((x_idx - cx) ** 2 + (y_idx - cy) ** 2)
 
+        if self.detector_type == "direct":
+            # Transfer function of the 3x3 crosstalk kernel, with the detector pixel pitch
+            fx = (x_idx - cx) * df * self.pixel_size_detector / 1000.0 # cycles per detector pixel
+            fy = (y_idx - cy) * df * self.pixel_size_detector / 1000.0
+            cos_x = np.cos(2 * np.pi * fx)
+            cos_y = np.cos(2 * np.pi * fy)
+            a = self.crosstalk_alpha
+            b = self.crosstalk_beta
+            mtf_2d = mtf_2d * np.abs(1 - 4 * (a + b) + 2 * b * (cos_x + cos_y) + 4 * a * cos_x * cos_y)
+
         r_max = n_pts // 2
         r_bins = np.arange(0, r_max + 1)
         mtf_1d = np.zeros(len(r_bins))
@@ -376,6 +685,7 @@ class Detector():
     def compute_NPS(self, n_images=50, image_shape=(256, 256), pixel_size=None):
         """
         1D radially averaged Noise Power Spectrum (NPS) from simulated flat-field noisy images.
+        For the direct and indirect detectors the full flat panel model is used, at the detector pixel size.
 
         Parameters
         ----------
@@ -400,12 +710,14 @@ class Detector():
         """
         if self.noise_type is None:
             raise ValueError(
-                "noise_type is None; NPS is identically zero for a noiseless detector."
+                "noise_type is None, NPS is identically zero for a noiseless detector."
             )
         if n_images < 1:
             raise ValueError("n_images must be >= 1.")
         if pixel_size is None:
             pixel_size = self.pixel_size
+        if self.is_flat_panel():
+            pixel_size = self.pixel_size_detector # the flat field is simulated at the detector pixel size
         if pixel_size <= 0:
             raise ValueError("pixel_size must be > 0.")
 
@@ -415,7 +727,10 @@ class Detector():
 
         nps_sum = np.zeros((H, W), dtype=float)
         for _ in range(n_images):
-            noisy = self.add_noise(flat.copy())
+            if self.is_flat_panel():
+                noisy = self.apply_flat_panel(flat, pixel_size)
+            else:
+                noisy = self.add_noise(flat.copy())
             detrended = noisy - noisy.mean()
             nps_sum += np.abs(np.fft.fftshift(np.fft.fft2(detrended))) ** 2
 

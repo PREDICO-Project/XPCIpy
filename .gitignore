@@ -15,7 +15,6 @@ build/
 *.egg-info/
 docs/build/
 docs/_build/
-docs/
 .github/
 .vscode/
 .venvç/
@@ -35,7 +34,10 @@ docs/
 *.out
 *.pdf
 test*
-*.spec
+
+tests/
+installer/
+spec
 
 # Files
 Notebooks/test*

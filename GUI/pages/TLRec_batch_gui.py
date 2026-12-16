@@ -174,8 +174,8 @@ class TLRecBatchGUI:
 
         stl.configure_style()
 
-        config_path = resource_path(os.path.join("GUI", "config", "config_TLRec.json"))
-        with open(config_path, "r") as f:
+        from GUI.pages.TLRec_gui import tlrec_config_path
+        with open(tlrec_config_path(), "r") as f:
             self.cfg = json.load(f)
 
         self.root_dir_var = tk.StringVar(value="")
@@ -202,7 +202,7 @@ class TLRecBatchGUI:
             "  - Acquisitions/AcquisitionX/Reference/ -> optional local reference stack (for each object TIFF stack)\n"
             "  - Acquisitions/Reference/ -> optional global reference stack\n\n"
             "For each AcquisitionX, the program uses the local Reference/ folder "
-            "if available; otherwise it falls back to the global Acquisitions/Reference/.\n"
+            "if available, otherwise it falls back to the global Acquisitions/Reference/.\n"
             "Results (DPC, Phase, Transmission, DarkField) are saved in:\n"
             "  Acquisitions/AcquisitionX/Retrieved/"
         )

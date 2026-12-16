@@ -1,4 +1,5 @@
 import numpy as np
+from functools import lru_cache
 from pathlib import Path
 
 MATERIALS_DIR = Path(__file__).resolve().parents[2] / "Resources" / "complex_refractive_index"
@@ -11,9 +12,6 @@ def list_available_materials(directory):
 def load_material_table(material):
     """
     Load (E_keV, delta, beta) columns for a material.
-
-    Returns:
-        E_keV, delta, beta  (all np.ndarray, dtype=float)
     """
     directory = MATERIALS_DIR
     material_name = Path(str(material)).stem
@@ -22,6 +20,15 @@ def load_material_table(material):
         raise FileNotFoundError(
             f"Material table not found: {path}\nAvailable: {', '.join(list_available_materials(directory))}"
         )
+    E, delta, beta = load_material_file(str(path))
+    # Copies, so a change of the returned arrays does not change the table kept in memory
+    return E.copy(), delta.copy(), beta.copy()
+
+
+@lru_cache(maxsize=128)
+def load_material_file(path):
+    """Read a material table (kept in memory, call load_material_file.cache_clear() after editing a file)."""
+    path = Path(path)
     try:
         data = np.loadtxt(path, dtype=float, comments="#")
     except Exception as e:
@@ -33,13 +40,38 @@ def load_material_table(material):
     E = data[:, 0].astype(float)
     delta = data[:, 1].astype(float)
     beta = data[:, 2].astype(float)
-
     return E, delta, beta
+
+
+def interp_loglog(E, E_tab, values, extrapolate):
+    """
+    Interpolate in log-log space.
+    """
+    E = np.asarray(E, dtype=float)
+    if np.any(values <= 0) or np.any(E_tab <= 0) or np.any(E <= 0):
+        return np.interp(E, E_tab, values)
+
+    logEtab = np.log(E_tab)
+    logv = np.log(values)
+    logE = np.log(E)
+    out = np.interp(logE, logEtab, logv)
+
+    if extrapolate and E_tab.size >= 2:
+        low = logE < logEtab[0]
+        high = logE > logEtab[-1]
+        if np.any(low):
+            slope = (logv[1] - logv[0]) / (logEtab[1] - logEtab[0])
+            out = np.where(low, logv[0] + slope * (logE - logEtab[0]), out)
+        if np.any(high):
+            slope = (logv[-1] - logv[-2]) / (logEtab[-1] - logEtab[-2])
+            out = np.where(high, logv[-1] + slope * (logE - logEtab[-1]), out)
+
+    return np.exp(out)
 
 
 def make_material(material, energies_keV, out_of_range = "extrapolate"):
     """
-    Interpolate complex refractive index (delta - i*beta) for given energy in keV.
+    Complex refractive-index decrement ``delta - i*beta`` of a material.
     """
 
     E_tab, d_tab, b_tab = load_material_table(material) # Info from text files
@@ -61,16 +93,18 @@ def make_material(material, energies_keV, out_of_range = "extrapolate"):
     else:
         raise ValueError("out_of_range must be one of: 'raise', 'clip', 'extrapolate'.")
 
-    delta = np.interp(Eq, E_tab, d_tab)
-    beta = np.interp(Eq, E_tab, b_tab)
+    extrapolate = out_of_range == "extrapolate"
+    delta = interp_loglog(Eq, E_tab, d_tab, extrapolate)
+    beta = interp_loglog(Eq, E_tab, b_tab, extrapolate)
 
     # Apply ideal material, i.e. Pure Phase or Pure Absorption modes
     if material == "Pure_Phase":
         beta = np.zeros_like(beta)
     elif material == "Pure_Absorption":
         delta = np.zeros_like(delta)
-    
 
-    n = delta - 1j * beta 
-    
+    n = delta - 1j * beta
+
+    if E_in.ndim == 0:
+        return complex(n)
     return n

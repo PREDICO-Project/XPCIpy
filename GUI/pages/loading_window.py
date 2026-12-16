@@ -1,5 +1,6 @@
 import tkinter as tk
 from GUI.utils import resource_path
+from GUI.ui.styles import ui_scale
 from GUI.__init__ import __version__
 
 class LoadingScreen(tk.Toplevel):
@@ -26,7 +27,8 @@ class LoadingScreen(tk.Toplevel):
         try:
             from PIL import Image, ImageTk
             logo_path = resource_path("GUI/assets/logo.png")
-            img = Image.open(logo_path).resize((400, 400))
+            size = int(400 * ui_scale(self))
+            img = Image.open(logo_path).resize((size, size))
             self.logo = ImageTk.PhotoImage(img)
             tk.Label(container, image=self.logo, bg="#4E95D9").grid(row=0, column=0, pady=(20,10))
         except Exception:
@@ -40,7 +42,7 @@ class LoadingScreen(tk.Toplevel):
                  font=("Arial", 10)).grid(row=2, column=0, pady=(10,20))
 
         self.update_idletasks()
-        w, h = 500, 500
+        w = h = int(500 * ui_scale(self))
         x = (self.winfo_screenwidth() - w) // 2
         y = (self.winfo_screenheight() - h) // 2
         self.geometry(f"{w}x{h}+{x}+{y}")

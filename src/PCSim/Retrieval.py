@@ -22,42 +22,60 @@ def Getting_Phase(Diff_Phase, thickness_sample,G1Period,G2period,zs,z01, wavelen
   
   
   #dx = np.zeros_like(thickness_sample)
-  dx = pixel_size
-  for jj in range(y):
-    phase = 0
-    dphase = 0
-    for ii in range(x):
-      
-      #dx[jj,ii] = pixel_size
-      phase = Diff_Phase[jj,ii]*dx
-      dphase += phase
-      Phase[jj,ii] = dphase
+  # Cumulative integration along x.
+  Phase = numerical_integration(Diff_Phase, pixel_size)
   Phase = Phase*G2period/(wavelength*z12*f )
   
   Delta = Getting_delta(Phase,thickness_sample, wavelength)
   return Phase, Delta
 
 def Getting_delta(Phase, thickness, wavelength):
+  """
+  Refractive-index decrement delta from a phase map and the sample thickness.
 
- # thickness and wavelength in um
+  Parameters
+  ----------
+  Phase : np.ndarray
+      Phase map (rad).
+  thickness : np.ndarray
+      Thickness map (µm).
+  wavelength : float
+      Wavelength (µm).
 
-  (y,x) = thickness.shape
-  delta = wavelength*Phase/(2*np.pi*thickness)
-  for ii in range(y):
-    for jj in range(x):
-      if thickness[ii,jj] == 0.0:
-        delta[ii,jj]=0
-  return delta 
+  Returns
+  -------
+  np.ndarray
+      delta map, 0 where the thickness is 0.
+  """
+  thickness = np.asarray(thickness, dtype=float)
+  with np.errstate(divide='ignore', invalid='ignore'):
+    delta = wavelength*np.asarray(Phase, dtype=float)/(2*np.pi*thickness)
+  return np.where(thickness == 0.0, 0.0, delta)
 
 def Getting_beta(Attenuation, thickness, wavelength):
-  #% wavelength and thickness in um
-  (y,x) = thickness.shape
-  beta = wavelength*Attenuation/(4*np.pi*thickness) #% In the Thesis is written: T = exp(2*\frac{2\pi}{\lambda}\beta L)
-  for ii in range(y):
-    for jj in range(x):
-      if thickness[ii,jj] == 0.0:
-        beta[ii,jj]=0
-  return beta
+  """
+  Absorption index beta from an attenuation map and the sample thickness.
+
+  Uses ``T = exp(-4*pi*beta*L/lambda)``, i.e. ``Attenuation = -ln(T)``.
+
+  Parameters
+  ----------
+  Attenuation : np.ndarray
+      Attenuation map ``-ln(T)``.
+  thickness : np.ndarray
+      Thickness map (µm).
+  wavelength : float
+      Wavelength (µm).
+
+  Returns
+  -------
+  np.ndarray
+      beta map, 0 where the thickness is 0.
+  """
+  thickness = np.asarray(thickness, dtype=float)
+  with np.errstate(divide='ignore', invalid='ignore'):
+    beta = wavelength*np.asarray(Attenuation, dtype=float)/(4*np.pi*thickness)
+  return np.where(thickness == 0.0, 0.0, beta)
 
 
 def DPC_Retrieval(images, images_reference):
@@ -79,16 +97,32 @@ def DPC_Retrieval(images, images_reference):
 
 
 def FFT_Algorithm(images):
+  """
+  First-harmonic analysis of a phase-stepping stack (phase steps ``2*pi*k/N``).
+
+  Parameters
+  ----------
+  images : np.ndarray
+      (N, H, W) phase-stepping stack.
+
+  Returns
+  -------
+  offset : np.ndarray
+      (H, W) mean intensity.
+  p : np.ndarray
+      (H, W) phase of the first harmonic (rad).
+  visibility : np.ndarray
+      (H, W) ``|c1| / c0``.
+  """
   (z,y,x) = images.shape
   steps = np.arange(0,images.shape[0],1)*2*np.pi/images.shape[0]
   Matrix = np.ones((z,2), dtype=complex)
   Matrix[:,1] = np.exp(1j*steps)
   A = np.linalg.pinv(Matrix)
-  c0 = np.zeros((y,x), dtype=float)
-  c1 = np.zeros((y,x), dtype=complex)
-  for ii in range(y):
-    for jj in range(x):
-      c0[ii,jj], c1[ii,jj] = np.matmul(A,images[:,ii,jj].T)
+  # Least-squares solution for all pixels at once.
+  coefficients = A @ np.asarray(images, dtype=float).reshape(z, -1)
+  c0 = coefficients[0].real.reshape(y, x)
+  c1 = coefficients[1].reshape(y, x)
 
   offset = c0
   p = np.arctan2(c1.imag,c1.real)
@@ -185,3 +219,65 @@ def calculate_visibility(amplitude,offset):
       numpy array: Array with the visibility value at each pixel
   """
   return amplitude/offset 
+
+
+def paganin_phase_retrieval(I, I_flat, pixel_size_um, distance_cm, energy_keV, delta, beta, magnification=1.0):
+  """
+  Single-material phase retrieval for propagation-based imaging (Paganin / TIE-Hom).
+
+  Assumes a homogeneous object of known ``delta/beta`` and solves::
+
+      t = -(1/mu) ln( F^-1[ F(I/I_flat) / (1 + 4 pi^2 z_eff (delta/mu) |f|^2) ] ),
+
+  with ``mu = 4 pi beta / lambda``. For a cone beam the effective propagation distance is
+  ``z_eff = z / M`` and the image is sampled at the object plane with ``pixel / M``
+  (Fresnel scaling theorem).
+
+  Args:
+      I (np.ndarray): (H, W) intensity image with the object.
+      I_flat (np.ndarray): (H, W) flat-field image (same shape as ``I``).
+      pixel_size_um (float): Pixel size of the images at the detector plane (µm).
+      distance_cm (float): Object-to-detector distance (cm).
+      energy_keV (float): Photon energy (keV).
+      delta, beta (float): Refractive-index decrement and absorption index of the object material.
+      magnification (float): Geometric magnification ``M`` of the object at the detector (1 for a plane wave).
+
+  Returns:
+      phi (np.ndarray): (H, W) phase shift ``k * delta * t`` (rad).
+      t (np.ndarray): (H, W) projected thickness (µm).
+
+  Raises:
+      ValueError: If the images have different shapes or a physical parameter is not positive.
+  """
+  import scipy.fft as sfft
+
+  I = np.asarray(I, dtype=float)
+  I_flat = np.asarray(I_flat, dtype=float)
+  if I.shape != I_flat.shape or I.ndim != 2:
+    raise ValueError(f"I and I_flat must be 2D arrays with the same shape, got {I.shape} and {I_flat.shape}.")
+  if beta <= 0:
+    raise ValueError("beta must be > 0 for Paganin retrieval (the filter divides by mu).")
+  if delta < 0:
+    raise ValueError("delta must be >= 0.")
+  if pixel_size_um <= 0 or energy_keV <= 0 or magnification <= 0 or distance_cm < 0:
+    raise ValueError("pixel_size_um, energy_keV and magnification must be > 0 and distance_cm >= 0.")
+
+  wavelength = 1.23984193 / (1000.0 * energy_keV)  # µm
+  k = 2.0 * np.pi / wavelength
+  mu = 4.0 * np.pi * beta / wavelength  # 1/µm
+  z_eff = distance_cm * 1e4 / magnification  # µm
+  px_object = pixel_size_um / magnification  # µm
+
+  with np.errstate(divide='ignore', invalid='ignore'):
+    ratio = np.where(I_flat > 0, I / I_flat, 1.0)
+
+  H, W = I.shape
+  fy2 = np.fft.fftfreq(H, d=px_object) ** 2
+  fx2 = np.fft.fftfreq(W, d=px_object) ** 2
+  denominator = 1.0 + 4.0 * np.pi**2 * z_eff * (delta / mu) * (fy2[:, None] + fx2[None, :])
+
+  filtered = sfft.ifft2(sfft.fft2(ratio, workers=-1) / denominator, workers=-1).real
+  filtered = np.clip(filtered, np.finfo(float).tiny, None)
+  t = -np.log(filtered) / mu
+  phi = k * delta * t
+  return phi, t

@@ -1,13 +1,14 @@
 import tkinter as tk
 from tkinter import ttk
 from GUI.utils import resource_path
+from GUI.ui.styles import scaled_geometry
 
 class BaseTextWindow(tk.Toplevel):
 
     def __init__(self, master, title="Info", font=("Arial", 11)):
         super().__init__(master)
         self.title(title)
-        self.geometry("800x600")
+        self.geometry(scaled_geometry(self, 800, 600))
 
         self.text = tk.Text(self, wrap="word", font=font, bg="#222222", fg="white")
         scrollbar = ttk.Scrollbar(self, command=self.text.yview)

@@ -49,3 +49,13 @@ class ToolTip:
         if self.tooltip_window is not None:
             self.tooltip_window.destroy()
             self.tooltip_window = None
+
+# Texts shared by the Detector sections of the Inline and Talbot-Lau tabs
+DETECTOR_TYPE_TIP = ("Photon counting: every absorbed photon counts the same. Energy integrating: generic detector, signal proportional to the "
+                     "photon energy, with the FWHM blur. Direct conversion (a-Se) and Indirect conversion (CsI): flat panel models of "
+                     "Sengupta et al., Med. Phys. 49, 6856 (2022), with charge or light conversion, optical spread (CsI), crosstalk (a-Se) "
+                     "and electronic noise. For these two the FWHM is not used.")
+SENSOR_TIP = ("Material of the sensor (a-Se) or scintillator (CsI). It sets the absorbed fraction 1 - exp(-mu t) of each energy. "
+              "'None': all photons are detected (not allowed for a-Se and CsI).")
+CROSSTALK_TIP = ("Only for the Direct conversion (a-Se) detector: fraction of the signal of a pixel that goes to each adjacent (β) or diagonal (α) "
+                 "pixel. The pixel keeps 1 − 4·(β + α). 0 = no crosstalk, β = 0.04 and α = 0.02 reproduce the 70 µm a-Se panel of the paper.")

@@ -1,2 +1,2 @@
-__version__ = "1.1.2 unreleased"
+__version__ = "1.4.1"
 

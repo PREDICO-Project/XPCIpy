@@ -3,6 +3,129 @@
 ## XPCIpy GUI – Change Log
 This document summarizes all approved updates, fixes, and improvements implemented in the Reconstruction (TLRec) and Simulation (PCSim) GUI modules.
 
+> **Note:** We are working hard to make XPCIpy a useful toolkit for X-ray phase contrast researchers. Please, do not hesitate to propose new ideas, to check the code or to propose new algorithms to make the simulation/reconstruction faster and better. If you want to colaborate, please write to vicsan05@ucm.es.
+
+## [v. 1.4.1] – PCSim Physics Fixes, Privacy and GUI Improvements
+
+### PCSim – Talbot-Lau Design: Visibility vs Energy
+- **Visibility vs energy**: new `check_Talbot.visibility_vs_energy()`. It simulates the reference scan for each energy of the spectrum alone (same source, gratings and detector pixel) and returns the visibility per energy, its mean weighted with the detected spectrum and the visibility of the full spectrum.
+- GUI (Talbot-Lau tab): a *Visibility vs energy...* button with a plot of the visibility over the detected spectrum, and a warning when the detector pixel is smaller than the G2 period.
+
+### PCSim – Dark Field from Small-Angle Scattering
+- **New object parameter `scattering`** (µrad^2/µm, 0 by default) in all the objects. It is the variance of the scattering angle per µm of thickness of an unresolved microstructure. We are working in making it more realistic.
+- GUI (Talbot-Lau object manager): *Small-angle scattering (µrad^2/µm)* field for each object.
+
+- Validation notebook and docs: new part 4, the dark field of a disk and of a sphere reconstructed with TLRec against the model (`docs/source/validation.rst`).
+- Fixed the docstring of `Modulation_Curve_Reconstruction`: it listed an `Abs` output that is not returned (the order is DPC, Transmission, DF, Phase, ...).
+
+### PCSim – a-Se and CsI Flat Panel Detectors
+- **New detector types** `detector_type="direct"` (a-Se) and `"indirect"` (CsI), following Sengupta et al., Med. Phys. 49, 6856 (2022), https://doi.org/10.1002/mp.15935. The equations of the paper are used as written (Table 2 parameters):
+  - X-ray quantum noise (Poisson) with the energy spread of the absorbed spectrum,
+  - CsI: depth-dependent Lorentzian optical spread and collection efficiency, averaged over 5 layers weighted with the absorbed energy (`Detector.optical_PSF()`, `depth_layers()`),
+  - a-Se: optional 3x3 pixel crosstalk (`crosstalk_alpha`, `crosstalk_beta`),
+  - conversion to electron-hole pairs (W0 = 50 eV) or optical photons with Swank noise, and electronic noise `electronic_noise` (5200 e RMS),
+  - the image is divided by the mean flat field signal (flat field = 1).
+- `compute_MTF()` and `compute_NPS()` support both types (crosstalk transfer function, full noise model).
+- New material table `CsI` (density 4.51 g/cm³), made with `Resources/generate_compounds.py`.
+- The other detector types give the same results as before.
+- GUI: two new detector types, the sensor (aSe 200 µm or CsI 250 µm) is filled in when they are selected, new *Crosstalk* fields (a-Se only), the FWHM field is disabled for these types. The post-processing panel has a new *Electronic noise (e⁻ RMS)* field and uses the detector type and spectrum of the last run.
+- GUI: the simulation itself no longer adds noise (it used `'gaussian'` with sigma 0, so the result does not change), noise is added in the post-processing panel.
+- Validation: MTF and NNPS of both models compared with the paper in `Notebooks/Validation.ipynb` and the documentation.
+
+### PCSim – Checks and Fixes
+- **Propagator sampling check**: new `propagation.check_propagation_sampling()`. It warns when the distance is larger than `N·px²/λ`. `propagate()` calls it and the GUI shows the warning before the run, for the lowest energy of the spectrum.
+
+### Notebooks
+- New `Notebooks/Validation.ipynb`: Fresnel diffraction of a straight edge and DPC of a sphere (PCSim + TLRec) compared with analytic solutions, and MTF/NNPS of the a-Se and CsI detector models compared with Sengupta et al. (2022).
+- `Notebook_Simulation.ipynb`: the TIFF export cell did not pass the images to `tiff.imwrite`.
+
+### Documentation
+- Sphinx documentation published in the repository (`docs/`) and ready for Read the Docs (`.readthedocs.yaml`, `docs/requirements.txt`).
+- New pages: *Installation*, *Physics and Conventions*, *Validation* and *API Reference*, plus the changelog.
+
+### Code Organization and Installation
+- **One-step build**: `installer/build_installer.bat` creates a clean environment, builds the program with PyInstaller and the installer with Inno Setup.
+- **Log file in the executable**: without console, messages and errors are written to `~/.xpcipy/xpcipy_log.txt`.
+- `tqdm>=4.66`.
+- **Windows installer**: new Inno Setup script `installer/XPCIpy.iss`.
+- `XPCIpy.spec` fixed for current PyInstaller (`SPECPATH` instead of `__file__`, `unittest` is needed by pyparsing), OpenCV excluded and UPX disabled. Built from a clean environment the program folder is 288 MB instead of 381 MB.
+- New minimal `pyproject.toml` for an editable install (`pip install -e .`), so `src.PCSim` and `src.TLRec` can be imported from any folder.
+
+
+
+> **Note:** these fixes change simulated results. Talbot-Lau visibilities and DPC values obtained with previous versions are not directly comparable.
+
+### TLRec – Reconstruction Diagnostics and TIFF Data Types
+- **Phase-step errors**: `Modulation_Curve_Reconstruction(..., return_step_errors=True)` also returns the step errors estimated by `Step_correction`.
+- **Stack visibility**: new `Stack_Visibility(images)` (median visibility of all pixels). The GUI shows it below each stack preview when the stacks are loaded, and saves it in the results metadata.
+
+### PCSim – Source Blur
+- **Talbot-Lau penumbra corrected**: the source blur in `Experiment_Phase_Stepping` now scales with `M − 1` evaluated from the G1 plane (previously `M`, which overestimated the blur by a factor `M/(M−1)`).
+- **Blur applied in front of G2**: the source blur now acts on the fringe pattern before the analyser grating G2, instead of blurring G2 itself. The same blur is used for object and reference stacks to avoid a spurious dark-field signal.
+- **No source blur for a plane beam**: `Experiment_Inline` no longer applies the full source FWHM as blur when `Beam_distribution='Plane'`.
+- New helper `source_blur_magnification()` in `experiments.py`.
+
+### PCSim – Gratings
+- **Exact period**: `Grating` profiles are calculated with the coverage per pixel, i.e. if the period is 4.8 pixels and duty cycle 0.5, the first pixel has value of 1.0, the second 1.0 and the third 0.4. The period is no longer rounded to an integer number of pixels, it is an approximation.
+- **Realistic phase gratings by default**: `phase_pi` / `phase_pi_2` gratings derive their line height from the grating material at `design_energy`, so phase and absorption follow \delta(E) and \beta(E) in polychromatic simulations.
+
+### PCSim – Materials
+- **Log-log interpolation** of \delta and \beta in `make_material()`, slightly more realistic. Change with respect to the linear interpolation, inside the tables between 10 and 100 keV.
+
+### PCSim – Talbot-Lau Design
+- **New `Geometry.Talbot_design()`** returning the Talbot distance, G1-G2 distance, G2 period and magnification.
+- **Bug fix**: with a plane beam, `TL_multiple` was ignored in the G1–G2 distance.
+- The TL tab of the GUI now uses `Talbot_design()` instead of duplicating the formulas.
+
+
+### PCSim – Performance
+- **Phase stepping loop reordered**: the wavefield in front of G1 is propagated once per energy instead of once per step.
+- **Propagation**: separable Fresnel propagator, small cache of the last propagators and multithreaded `scipy.fft`.
+- **Source and detector blur**: the OTF is saved and reused while the image size and pixel size do not change.
+- **Objects**: transmission cache limited to 4 entries, the projected thickness is saved for the last pixel size, the complex exponential is evaluated only inside the object.
+- **Materials**: material tables are read once and kept in memory.
+- **Retrieval**: `FFT_Algorithm`, `Getting_delta`, `Getting_beta` and `Getting_Phase` vectorized.
+- The GUI progress bar now advances during the energy loop of phase-stepping simulations.
+
+### PCSim – New Analysis Tools
+- **CNR and SNR**: `utils.cnr()` and `utils.snr()` over rectangular ROIs.
+- **Cancellation**: a simulation can be cancelled.
+
+### GUI
+- **New layout of the simulation tabs**:
+  - Parameters are grouped in **collapsible sections**.
+  - **Computed values** are shown as read only values instead of disabled fields (better design).
+  - A fixed **action bar** at the bottom: a blue **Run** button, Save/Load preset and "Export ZIP after run".
+  - Consistent labels and units (µm, cm, keV).
+- **File menu**
+- **Tabs**: reordered, hopefully the bathc reconstruction and tomographic reconstruction will be tested soon. For now it is in beta.
+- **Cancel button**.
+- **Last session remembered**.
+- **Privacy**:
+  - Settings are stored in the folder `~/.xpcipy` of the user's home folder.
+  - Only GUI parameters are stored, XPCIpy collects no usage data and contacts no server.
+  - The metadata saved with results is anonymised: absolute paths are reduced to file names and the home folder (user name) is replaced by `~`, so results can be shared safely.
+  - A new **Settings** menu lets users stop remembering parameters, open the settings folder and delete what is stored.
+  - Documented in the README ("Privacy and Local Settings"), in `docs/source/faq.rst` and in the GUI (*Help > Privacy and local data*).
+- **Image analysis window**: double-clicking any result image (Inline, Talbot-Lau, Simple Numerical, Talbot carpet, TLRec) opens it for measurements.
+  - *Line profile*: drag a line to plot it.
+  - *CNR / SNR*: drag a signal and a background rectangle, uses `cnr`/`snr` from `src.PCSim.utils`.
+  - Distances in µm when the pixel size is known (Inline, TL, SNS).
+  - In TLRec, a single click still plots the modulation curve and a double click no longer fits it.
+    The single click waits 300 ms before fitting: with recent matplotlib versions, handling the first click took longer
+    than the double-click time, so a double click fitted twice instead of opening the analysis window.
+- **TLRec layout**:
+  - Reference and object stacks side by side, each with its preview right below.
+  - The modulation curve and the pixel coordinates moved to the right panel, under the Wiener filter and window/level controls.
+  - The four result images are drawn directly at a size that fits the window (and follow it when the window is resized), so the window/level controls and the modulation curve stay visible.
+  - Changing the window/level no longer moves or resizes the image and its colour bar.
+  - Re-running a reconstruction or clicking a new pixel replaces the previous figures instead of stacking new ones on top.
+- **Figure size on scaled screens**: with matplotlib 3.5 or newer (which scales Tk figures itself) the screen scaling is no longer applied twice, so plots are no longer 25 % too large on a 125 % screen.
+- **Updated Help window**:
+  - New tabs: *Getting Started*, *Results & Reproducibility* and *Privacy & Settings*. The last one shows the actual settings folder on that computer.
+  - Text can be scrolled.
+- Units added to labels (TL detector FWHM, SNS noise/dose/Moiré/dark-field, detector post-processing, Wiener filter). 
+
 ## [v. 1.4.0] –  Expanded Simulation
 
 ### TLRec – Reconstruction Methods and GPU Acceleration
@@ -23,7 +146,7 @@ This document summarizes all approved updates, fixes, and improvements implement
 ### PCSim – Insert Mode for CT-like Phantoms
 - **New `is_insert` flag** on `GeometricObject` subclasses: setting `obj.is_insert = True` marks an object as an insert that physically replaces the base material instead of adding on top of it.
 - **New function `_group_transmission_with_insert_replace()`** in `experiments.py`: when a group of objects at the same DSO plane contains inserts, the function replaces the base material contribution in the overlap region pixel-by-pixel, producing a physically correct CT-like phantom transmission.
-  - Validates that exactly one base object exists per group; falls back to `_group_transmission_default` otherwise.
+  - Validates that exactly one base object exists per group, falls back to `_group_transmission_default` otherwise.
   - 5 unit tests added covering: no inserts, single insert, multiple inserts, fallback with no base, fallback with multiple bases.
 - **README updated** with a new section "Insert Mode For CT-like Phantoms" explaining the physics, constraints, and a code example.
 
@@ -79,7 +202,7 @@ This document summarizes all approved updates, fixes, and improvements implement
 - **Fixed silent data corruption in Inline preset**: Removed spurious `"Period_G1"` field (Talbot-Lau variable) being saved in Inline Simulation preset dictionary.
 
 ### PCSim – Usability Improvements
-- **Auto-update Talbot Distance (Check TL tab)**: Added real-time recalculation of Talbot distance field when user modifies X-ray energy, grating period, or grating definition. Previously required manual click to refresh; now uses `trace_add` callbacks on input fields.
+- **Auto-update Talbot Distance (Check TL tab)**: Added real-time recalculation of Talbot distance field when user modifies X-ray energy, grating period, or grating definition. Previously required manual click to refresh, now uses `trace_add` callbacks on input fields.
 
 ### TLRec – Reconstruction GUI Enhancements
 - **Descriptive save buttons**: Renamed all four identical `'Save Image'` buttons to:

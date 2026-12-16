@@ -1,0 +1,30 @@
+# Pyproject.toml
+#
+# This file is used by pip to install the package and its dependencies.
+# It is also used by other tools like setuptools and wheel to build the package.
+#
+# For more information, see:
+# https://packaging.python.org/en/latest/specifications/pyproject-toml/
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xpcipy"
+description = "X-ray phase-contrast imaging: simulation (PCSim) and Talbot-Lau reconstruction (TLRec)"
+readme = "README.md"
+requires-python = ">=3.9"
+version = "1.4.1"
+dynamic = ["dependencies"]
+
+[project.optional-dependencies]
+gpu = ["cupy-cuda12x"]
+test = ["pytest"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.packages.find]
+include = ["src*", "GUI*"]
+namespaces = true

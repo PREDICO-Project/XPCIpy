@@ -1,6 +1,7 @@
 import numpy as np
 import scipy.ndimage as ndimage 
 import os
+import warnings
 
 def obtain_eta(G1Phase):
     if G1Phase == 'pi':
@@ -45,29 +46,33 @@ def refractive_index_eta(energy, thickness, eta):
       delta = eta* wavelength/(4*thickness)
     return delta
 def make_gaussian(shape, pixel_size, FWHM):
-    sigma = FWHM/(2*np.sqrt(2*np.log(2))) # In um
-    # Gaussian parameters
+    """
+    Centred 2D Gaussian normalized to sum 1.
 
-    X0 = 0
-    Y0 = 0
-    A = 1
-    #fx = (np.linspace(0,n-1,n) - np.ceil((n-1)/2))/n*pixel_size # Spacial frequencies (cycles/um)
-    # TODO: Revisar que esté bien definida la gaussiana
-    x = np.linspace(0, shape[0]*pixel_size, shape[0])
-    y = np.linspace(0, shape[1]*pixel_size, shape[1])
+    Args:
+        shape (tuple): (rows, columns) of the image.
+        pixel_size (float): pixel size in um.
+        FWHM (float): full width at half maximum in um.
+
+    Returns:
+        np.ndarray: Gaussian with the peak at pixel (rows//2, columns//2).
+    """
+    sigma = FWHM/(2*np.sqrt(2*np.log(2))) # In um 
+    x = (np.arange(shape[1]) - shape[1]//2)*pixel_size
+    y = (np.arange(shape[0]) - shape[0]//2)*pixel_size
     X, Y = np.meshgrid(x, y)
-    gaussian = A *np.exp(-(X-X0)**2/(2*sigma**2))*np.exp(-(Y-Y0)**2/(2*sigma**2))
-    
-    return gaussian
+    gaussian = np.exp(-X**2/(2*sigma**2))*np.exp(-Y**2/(2*sigma**2))
+    return gaussian/np.sum(gaussian)
 
 
 def gaussian_blurr(image, pixel_size, resolution):
-    # The resolution in um.
-    shape = image.shape
-    gaussian = make_gaussian(shape, pixel_size, resolution)
-    gaussianF = (np.fft.fft2(np.fft.fftshift(gaussian)))
-    imageF = np.fft.fft2(np.fft.fftshift(image))
-    return np.abs(np.fft.ifft2(np.fft.ifftshift((gaussianF*imageF))))
+    """Blur an image with a Gaussian of FWHM = resolution (um). Borders are periodic (FFT)."""
+    if resolution <= 0:
+        return np.array(image, dtype=float)
+    gaussian = make_gaussian(image.shape, pixel_size, resolution)
+    gaussianF = np.fft.fft2(np.fft.ifftshift(gaussian)) # peak moved to pixel (0, 0)
+    imageF = np.fft.fft2(image)
+    return np.real(np.fft.ifft2(gaussianF*imageF))
 
 
 def scipy_gaussian_blur(image, pixel_size, resolution):
@@ -78,7 +83,7 @@ def scipy_gaussian_blur(image, pixel_size, resolution):
     return image_detector
 
 def thickness_eta(energy, delta, eta):
-    # Return the thicness (um) of the object in order to obtain a similar phase shift as pi (eta=2) or pi/2 (eta=1)
+    # Return the thickness (um) of the object in order to obtain a similar phase shift as pi (eta=2) or pi/2 (eta=1)
     wavelength = 1.23984193/(1000*energy) # in um
     if eta == 1:
         thickness = wavelength/(2*delta)
@@ -147,28 +152,202 @@ def convolve(psf, image):
     image_conv = np.fft.fftshift(np.fft.ifft2(I*PSF)).real  
     return image_conv
 
+def is_multiple(value, period, rtol=1e-3):
+    """Return True if ``value`` is an integer multiple of ``period``."""
+    ratio = value / period
+    return abs(ratio - round(ratio)) <= rtol
+
+
 def check_grating_sampling(period_px):
-    print(period_px)
-    if (period_px / 2) % 1 != 0:  
-        print(
-            f"WARNING: The half of the period of the grating ({period_px/2:.2f} px) is not an even number of pixels, the gratings may not be symmetrical.")
+    """
+    Check that a grating period is sampled with enough pixels.
+
+    Gratings have sub-pixel edges, so the period does not need to be a whole number of pixels,
+    but with too few pixels per period the fringes are worse.
+
+    Args:
+        period_px (float): grating period in pixels.
+
+    Returns:
+        list of str: warning messages, empty if the sampling is fine (also emitted with warnings.warn).
+    """
+    messages = []
+    if period_px < 4:
+        messages.append(f"WARNING: The grating period is sampled with only {period_px:.2f} px, at least 4-6 px per period are recommended.")
+    for message in messages:
+        warnings.warn(message)
+    return messages
+
 
 def check_phase_stepping(n_steps, period_px, step_size_px):
+    """
+    Check a phase-stepping scan against the reconstruction convention.
+
+    The retrieval algorithms (PCSim.Retrieval and TLRec) assume phase steps 2*pi*k/N,
+    that is N * step = period (or an integer multiple of it).
+
+    Args:
+        n_steps (int): number of phase steps N (at least 2).
+        period_px (float): period of the stepped pattern (G2 period) in pixels.
+        step_size_px (float): displacement per step in pixels.
+
+    Returns:
+        list of str: warning messages, empty if the scan is fine (also emitted with warnings.warn).
+    """
     if n_steps < 2:
         raise ValueError("n_steps must be at least 2 for phase stepping.")
     if period_px <= 0 or step_size_px <= 0:
         raise ValueError("period_px and step_size_px must be > 0.")
 
-    total_shift = (n_steps - 1) * step_size_px
-    print(total_shift)
-    if total_shift < period_px * (1-1e-3):
-        print(
-            f"WARNING: The number of steps ({n_steps}) with step size ({step_size_px:.2} px) does not cover a full period of the grating ({period_px:.2f} px)."
-        )
-    elif not np.isclose(total_shift % period_px, 0):
-        print(
-            f"WARNING: The total number of steps ({total_shift:.2f} px) is not an exact multiple of the G2 period ({period_px:.2f} px). Errors in the reconstruction can appear.")
+    messages = []
+    total_shift = n_steps * step_size_px
 
-    if np.isclose(step_size_px % period_px, 0):
-        print(
-            f"WARNING: Each step ({step_size_px:.2f} px) is a whole grating period ({period_px:.2f} px); consecutive images will repeat.")
+    if is_multiple(step_size_px, period_px):
+        messages.append(f"WARNING: Each step ({step_size_px:.2f} px) is a whole grating period ({period_px:.2f} px), consecutive images will repeat.")
+    elif total_shift < period_px * (1 - 1e-3):
+        messages.append(f"WARNING: {n_steps} steps of {step_size_px:.2f} px ({total_shift:.2f} px in total) do not cover a full grating period ({period_px:.2f} px). "
+                        f"The reconstruction assumes N x step = period, use a step of {period_px / n_steps:.2f} px.")
+    elif not is_multiple(total_shift, period_px):
+        messages.append(f"WARNING: N x step ({total_shift:.2f} px) is not an integer multiple of the grating period ({period_px:.2f} px). "
+                        f"The reconstruction assumes N x step = period, errors can appear.")
+
+    for message in messages:
+        warnings.warn(message)
+    return messages
+
+
+class SimulationCancelled(Exception):
+    """Raised to stop a running simulation."""
+
+
+def roi_mean_std(image, roi):
+    """Mean and standard deviation of ``image[roi]``."""
+    values = np.asarray(image, dtype=float)[roi]
+    if values.size == 0:
+        raise ValueError("ROI is empty.")
+    return float(values.mean()), float(values.std())
+
+
+def cnr(image, roi_signal, roi_background):
+    """
+    Contrast-to-noise ratio ``|mean_signal - mean_background| / std_background``.
+
+    Args:
+        image (np.ndarray): 2D image.
+        roi_signal, roi_background (tuple of slice): Regions of interest, e.g. ``(slice(10, 20), slice(30, 40))``.
+
+    Returns:
+        float: CNR, ``np.inf`` if the background has zero standard deviation.
+    """
+    mean_s, _ = roi_mean_std(image, roi_signal)
+    mean_b, std_b = roi_mean_std(image, roi_background)
+    if std_b == 0:
+        return np.inf
+    return abs(mean_s - mean_b) / std_b
+
+
+def snr(image, roi_signal, roi_noise):
+    """
+    Signal-to-noise ratio ``mean_signal / std_noise``.
+
+    Args:
+        image (np.ndarray): 2D image.
+        roi_signal, roi_noise (tuple of slice): Region used for the mean signal and region used for the noise.
+
+    Returns:
+        float: SNR, ``np.inf`` if the noise region has zero standard deviation.
+    """
+    mean_s, _ = roi_mean_std(image, roi_signal)
+    _, std_n = roi_mean_std(image, roi_noise)
+    if std_n == 0:
+        return np.inf
+    return mean_s / std_n
+
+
+def roi_from_corners(shape, corner_a, corner_b):
+    """
+    Rectangular region of interest between two (x, y) corners, clipped to the image.
+
+    Args:
+        shape (tuple of int): Image shape (rows, columns).
+        corner_a, corner_b (tuple of float): Opposite corners in pixel coordinates (x = column, y = row), in any order.
+
+    Returns:
+        tuple of slice: ``(rows, columns)`` slices covering every pixel touched by the rectangle (at least one pixel).
+    """
+    (xa, ya), (xb, yb) = corner_a, corner_b
+    rows, cols = shape[:2]
+    # Pixel that contains each corner (pixel centres at integer coordinates), inside the image
+    first_row = int(np.clip(np.floor(min(ya, yb) + 0.5), 0, rows - 1))
+    last_row = int(np.clip(np.floor(max(ya, yb) + 0.5), 0, rows - 1))
+    first_col = int(np.clip(np.floor(min(xa, xb) + 0.5), 0, cols - 1))
+    last_col = int(np.clip(np.floor(max(xa, xb) + 0.5), 0, cols - 1))
+    return slice(first_row, last_row + 1), slice(first_col, last_col + 1)
+
+
+def roi_statistics(image, roi):
+    """
+    Basic statistics of a region of interest.
+
+    Args:
+        image (np.ndarray): 2D image.
+        roi (tuple of slice): Region of interest, e.g. ``(slice(10, 20), slice(30, 40))``.
+
+    Returns:
+        dict: ``mean``, ``std``, ``min``, ``max`` and number of pixels ``n``.
+    """
+    values = np.asarray(image, dtype=float)[roi]
+    if values.size == 0:
+        raise ValueError("ROI is empty.")
+    return {"mean": float(values.mean()), "std": float(values.std()), "min": float(values.min()), "max": float(values.max()),
+            "n": int(values.size)}
+
+
+def line_profile(image, start, end, num=None, order=1, width=1):
+    """
+    Intensity profile of an image along a straight line.
+
+    Args:
+        image (np.ndarray): 2D image.
+        start, end (tuple of float): End points (x, y) in pixel coordinates (x = column, y = row).
+        num (int or None): Number of samples, by default one per pixel of line length (at least 2).
+        order (int): Spline interpolation order (1 = bilinear, 0 = nearest pixel).
+        width (int): Line width in pixels. With width > 1 the profile is the mean of ``width`` parallel lines,
+            one pixel apart and centred on the line (less noise, no blur along the profile).
+
+    Returns:
+        distance (np.ndarray): Distance of each sample from ``start``, in pixels.
+        values (np.ndarray): Interpolated image values along the line (averaged across its width).
+    """
+    (x0, y0), (x1, y1) = start, end
+    length = float(np.hypot(x1 - x0, y1 - y0))
+    if num is None:
+        # One sample per pixel of length.
+        num = int(np.ceil(length - 1e-6)) + 1
+        num = max(num, 2)
+    num = int(num)
+    if num < 2:
+        raise ValueError("num must be at least 2.")
+    width = int(width)
+    if width < 1:
+        raise ValueError("width must be at least 1.")
+
+    image = np.asarray(image, dtype=float)
+    t = np.linspace(0.0, 1.0, num)
+    rows = y0 + t * (y1 - y0)
+    cols = x0 + t * (x1 - x0)
+
+    if length > 0:
+        normal_row = (x1 - x0) / length
+        normal_col = -(y1 - y0) / length
+    else:
+        normal_row = 0.0
+        normal_col = 0.0
+
+    values = np.zeros(num)
+    for i in range(width):
+        offset = i - (width - 1) / 2.0
+        coordinates = np.vstack([rows + offset * normal_row, cols + offset * normal_col])
+        values += ndimage.map_coordinates(image, coordinates, order=order, mode="nearest")
+    values = values / width
+    return t * length, values

@@ -1,4 +1,5 @@
 import numpy as np
+import scipy.fft as sfft
 from pathlib import Path
 
 class Source():
@@ -12,6 +13,10 @@ class Source():
         self.Beam_distribution = Beam_distribution # Plane or Conical
         self.pixel_size = pixel_size
         self.N0 = N0 ## Number of photons per pixel emmited
+        # OTF of the last blur: in phase stepping the same blur is applied many times
+        self.saved_otf = None
+        self.saved_otf_key = None
+        self.saved_psf_is_point = False
         
 
     def import_spectrum(self):
@@ -43,11 +48,12 @@ class Source():
 
         return mean_energy, energies, intensities
 
-    def Source_PSF(self, H, W, current_pixel_size=None, Magnification=1.0):
+    def Source_PSF(self, H, W, current_pixel_size=None, Magnification=1.0, pixel_size_y=None):
         """
         Source PSF (Gaussian).
-        
+
         Returns a delta function (impulse) if PSF is sub-pixel, for robustness.
+        pixel_size_y (um) is the pixel size in y when it is not the same as in x (None = the same).
         """
         # Just in case
         if Magnification <= 0:
@@ -56,6 +62,8 @@ class Source():
 
         if current_pixel_size is None:
             current_pixel_size = self.pixel_size
+        if pixel_size_y is None:
+            pixel_size_y = current_pixel_size
 
         # Effective FWHM at the plane
         fwhm_x_eff_um = self.width * Magnification
@@ -63,7 +71,7 @@ class Source():
 
         denom = 2.0 * np.sqrt(2.0 * np.log(2.0))
         sigma_x_px = (fwhm_x_eff_um / current_pixel_size) / denom
-        sigma_y_px = (fwhm_y_eff_um / current_pixel_size) / denom
+        sigma_y_px = (fwhm_y_eff_um / pixel_size_y) / denom
 
         # Return delta if PSF is sub-pixel (sigma < 0.5): convolution could be done wrong
         MIN_SIGMA_PX = 0.5
@@ -89,9 +97,9 @@ class Source():
             psf /= ssum
         return psf
     
-    def PSF_blurr(self, image, current_pixel_size=None, Magnification=1):
+    def PSF_blurr(self, image, current_pixel_size=None, Magnification=1, pixel_size_y=None):
         """
-        Blur an image or a stack with the detector PSF via FFT convolution.
+        Blur an image or a stack with the source PSF via FFT convolution.
 
         Parameters
         ----------
@@ -99,6 +107,10 @@ class Source():
             2D (H, W) or 3D (Z, H, W).
         current_pixel_size : float or None
             Pixel size (µm) of 'image'. If None, uses self.pixel_size.
+        Magnification : float
+            Factor applied to the source FWHM (M - 1 for an object with magnification M).
+        pixel_size_y : float or None
+            Pixel size (µm) in y when it is not the same as in x (None = the same).
 
         Returns
         -------
@@ -111,22 +123,33 @@ class Source():
 
         if image.ndim == 2:
             H, W = image.shape
-            psf = self.Source_PSF(H, W, current_pixel_size=current_pixel_size, Magnification=Magnification)
-            #print(H,W)
-            otf = np.fft.fft2(np.fft.ifftshift(psf)) # Optical Transfer Function
-            img_ft = np.fft.fft2(image)
-            blurred = np.fft.ifft2(img_ft * otf).real
+            otf = self.source_OTF(H, W, current_pixel_size, Magnification, pixel_size_y)
+            if self.saved_psf_is_point:
+                return np.array(image, dtype=float) # point source: no blur, no FFT needed
+            img_ft = sfft.fft2(image, workers=-1)
+            blurred = sfft.ifft2(img_ft * otf, workers=-1).real
             return blurred
 
         elif image.ndim == 3:
             Z, H, W = image.shape
-            psf = self.Source_PSF(H, W, current_pixel_size=current_pixel_size,  Magnification=Magnification)
-            otf = np.fft.fft2(np.fft.ifftshift(psf)) # Optical Transfer Function
+            otf = self.source_OTF(H, W, current_pixel_size, Magnification, pixel_size_y)
+            if self.saved_psf_is_point:
+                return np.array(image, dtype=float)
             out = np.empty_like(image, dtype=float)
             for k in range(Z):
-                img_ft = np.fft.fft2(image[k])
-                out[k] = np.fft.ifft2(img_ft * otf).real
+                img_ft = sfft.fft2(image[k], workers=-1)
+                out[k] = sfft.ifft2(img_ft * otf, workers=-1).real
             return out
 
         else:
-            raise ValueError("image must be 2D or 3D (Z,H,W).")  
+            raise ValueError("image must be 2D or 3D (Z,H,W).")
+
+    def source_OTF(self, H, W, current_pixel_size, Magnification, pixel_size_y=None):
+        """Optical Transfer Function of the source blur (the last one is kept, it does not change during a simulation)."""
+        key = (H, W, current_pixel_size, Magnification, self.width, self.height, pixel_size_y)
+        if self.saved_otf_key != key:
+            psf = self.Source_PSF(H, W, current_pixel_size=current_pixel_size, Magnification=Magnification, pixel_size_y=pixel_size_y)
+            self.saved_otf = sfft.fft2(np.fft.ifftshift(psf), workers=-1)
+            self.saved_otf_key = key
+            self.saved_psf_is_point = psf.max() == 1.0 # delta: the blur does not change the image
+        return self.saved_otf

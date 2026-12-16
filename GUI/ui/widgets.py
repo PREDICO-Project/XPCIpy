@@ -13,6 +13,69 @@ except Exception:
     _HAS_DND = False
     
     
+def show_value(value_label, variable, unit, fmt):
+    """Write the value of ``variable`` in ``value_label`` as 'number unit' ('-' when it is 0 or invalid)."""
+    try:
+        number = variable.get()
+    except (tk.TclError, ValueError):
+        number = 0
+    if number:
+        text = fmt.format(number) + " " + unit
+        value_label.configure(text=text.strip())
+    else:
+        value_label.configure(text="-")
+
+
+class CollapsibleSection(ttk.Frame):
+    """
+    Titled group of parameters that can be folded: '▾ Title' (open) or '▸ Title' (closed).
+
+    Widgets go into ``section.body`` with ``grid`` as in any frame. The header is a label (not a
+    button) so that it stays usable while a simulation runs and the buttons are disabled.
+
+    Args:
+        master (tk.Misc): Parent widget.
+        title (str): Section title.
+        opened (bool): Initial state.
+        on_toggle (callable or None): Called with the section after it is opened or closed (e.g. to remember the state).
+    """
+
+    def __init__(self, master, title, opened=True, on_toggle=None):
+        from GUI.ui.styles import ACCENT, SECTION_BG
+
+        super().__init__(master, style="TFrame")
+        self.title = title
+        self._on_toggle = on_toggle
+        self._opened = True
+        self.columnconfigure(0, weight=1)
+        self.header = tk.Label(self, anchor="w", bg=SECTION_BG, fg=ACCENT, activeforeground="white", font=("Segoe UI", 10, "bold"),
+                               padx=8, pady=3, cursor="hand2")
+        self.header.grid(row=0, column=0, sticky="ew", pady=(6, 0))
+        self.header.bind("<Button-1>", lambda _e: self.toggle())
+        self.header.bind("<Enter>", lambda _e: self.header.configure(fg="white"))
+        self.header.bind("<Leave>", lambda _e: self.header.configure(fg=ACCENT))
+        self.body = ttk.Frame(self, style="TFrame", padding=(4, 2, 4, 4))
+        self.set_open(opened, notify=False)
+
+    @property
+    def is_open(self):
+        return self._opened
+
+    def set_open(self, opened, notify=True):
+        """Show or hide the body."""
+        self._opened = bool(opened)
+        self.header.configure(text=("\u25be  " if self._opened else "\u25b8  ") + self.title)
+        if self._opened:
+            self.body.grid(row=1, column=0, sticky="ew")
+        else:
+            self.body.grid_remove()
+        if notify and callable(self._on_toggle):
+            self._on_toggle(self)
+
+    def toggle(self):
+        self.set_open(not self._opened)
+
+
 class Widget:
 
     @staticmethod
@@ -70,15 +133,36 @@ class Widget:
 
     
     @staticmethod
-    def create_label_combobox(master, label_text, names, row, column, textvariable=None,state="readonly"):
+    def create_value_row(master, label_text, variable, row, column=0, unit="", fmt="{:.4g}", padx=20, pady=3):
+        """
+        Read-only 'label: value unit' row for a quantity computed by the program.
+
+        The value follows ``variable`` and is formatted with ``fmt`` (e.g. 4 significant digits),
+        so derived values no longer look like disabled input fields.
+
+        Returns:
+            tuple: (label, value_label)
+        """
+        label = ttk.Label(master, text=label_text)
+        label.grid(row=row, column=column, padx=padx, pady=pady, sticky="w")
+        value = ttk.Label(master, style="Value.TLabel")
+        value.grid(row=row, column=column + 1, padx=padx, pady=pady, sticky="w")
+
+        # Refresh the text every time the variable changes.
+        variable.trace_add("write", lambda *args: show_value(value, variable, unit, fmt))
+        show_value(value, variable, unit, fmt)
+        return label, value
+
+    @staticmethod
+    def create_label_combobox(master, label_text, names, row, column, textvariable=None,state="readonly", padx=10):
         
         # Label
         label = ttk.Label(master, text=label_text)
-        label.grid(row=row, column=column, padx=10, pady=5, sticky="w")
+        label.grid(row=row, column=column, padx=padx, pady=5, sticky="w")
 
         # Combobox
         combobox = ttk.Combobox(master, values=names, textvariable=textvariable,state=state)
-        combobox.grid(row=row, column=column+1, padx=10, pady=5, sticky="ew")
+        combobox.grid(row=row, column=column+1, padx=padx, pady=5, sticky="ew" if padx == 10 else "w")
 
         return label, combobox
 
@@ -130,6 +214,7 @@ class VerticalScrolledFrame(ttk.Frame):
         canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         vscrollbar.config(command=canvas.yview)
+        self.canvas = canvas
 
         self.interior = interior = ttk.Frame(canvas, style="TFrame")
         interior_id = canvas.create_window(0, 0, window=interior, anchor=tk.NW)
@@ -144,8 +229,7 @@ class VerticalScrolledFrame(ttk.Frame):
         interior.bind('<Configure>', _configure_interior)
 
         def _configure_canvas(event):
-            if interior.winfo_reqwidth() != canvas.winfo_width():
-                canvas.itemconfigure(interior_id, width=canvas.winfo_width())
+            canvas.itemconfigure(interior_id, width=canvas.winfo_width())
 
         canvas.bind('<Configure>', _configure_canvas)
 
@@ -186,20 +270,24 @@ class VerticalScrolledFrame(ttk.Frame):
         canvas.bind("<Leave>", _unbind_mousewheel)
 
 class ToggleButton(ttk.Button):
+    """On/off button bound to a BooleanVar: green with a check mark when on, neutral grey when off."""
+
     def __init__(self, master, text, variable, **kwargs):
         super().__init__(master, text=text, command=self.toggle, **kwargs)
         self.variable = variable
+        self._text = text
+        variable.trace_add("write", lambda *_: self.update_color())
         self.update_color()
 
     def toggle(self):
         self.variable.set(not self.variable.get())
-        self.update_color()
 
     def update_color(self):
-        if self.variable.get():
-            self.config(style="ToggleOn.TButton")
-        else:
-            self.config(style="ToggleOff.TButton")
+        try:
+            on = bool(self.variable.get())
+        except tk.TclError:
+            on = False
+        self.config(style="ToggleOn.TButton" if on else "ToggleOff.TButton", text=("\u2713 " if on else "") + self._text)
             
 class DropZone(tk.Frame):
     """

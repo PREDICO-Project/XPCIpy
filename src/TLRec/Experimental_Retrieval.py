@@ -56,7 +56,38 @@ def Two_Shots_Reconstruction(images, images_reference):
   Transmission = a0/a0_ref
   return Dark_Field, Transmission
 
-def Modulation_Curve_Reconstruction(images, images_reference,G2Period,DSO, DOD, DG1O, energy, pixel_size,type, unwrap_phase = False, use_gpu = False):
+def Stack_Visibility(images):
+  '''
+  Median visibility of the modulation curve of a phase-stepping stack.
+
+  For each pixel the visibility is ``V = 2 |c_1| / c_0``, where c_0 is the mean intensity and c_1 the
+  first Fourier coefficient along the phase steps.
+  The median over all pixels is a quick indicator of the quality of the interferometer
+  (reference stack) or of the visibility loss caused by the object.
+
+  Args:
+      images (numpy array): 3 dimensional array (N, Y, X) with N phase steps over one period.
+
+  Returns:
+      float: Median visibility of all pixels (0 to 1). NaN if it cannot be computed.
+  '''
+  n_steps = images.shape[0]
+  offset = np.zeros(images.shape[1:], dtype=np.float64)
+  first_harmonic = np.zeros(images.shape[1:], dtype=np.complex128)
+  
+  for k in range(n_steps):
+    image = np.asarray(images[k], dtype=np.float64)
+    offset += image / n_steps
+    first_harmonic += image * np.exp(-2j * np.pi * k / n_steps) / n_steps
+
+  with np.errstate(divide='ignore', invalid='ignore'):
+    visibility = 2 * np.abs(first_harmonic) / offset
+  valid = np.isfinite(visibility)
+  if not valid.any():
+    return float('nan')
+  return float(np.median(visibility[valid]))
+
+def Modulation_Curve_Reconstruction(images, images_reference,G2Period,DSO, DOD, DG1O, energy, pixel_size,type, unwrap_phase = False, use_gpu = False, return_step_errors = False):
   '''
   Function to perform the Modulation Curve Reconstruction (or Phase Stepping Curve, PSC) from the experimental data.
 
@@ -67,7 +98,7 @@ def Modulation_Curve_Reconstruction(images, images_reference,G2Period,DSO, DOD, 
         (N, Y, X) where N is the number of phase steps, Y is the number of pixels in the vertical orientation and X 
         the number of pixels in the horizontal orientation.
       images_reference (numpy array): 3 dimensional array with the raw images recorded by the detector without the object.
-      G2Period (float): Period of G2 grating in microns (\mu m)
+      G2Period (float): Period of G2 grating in microns (um)
       DSO (float): Distance Source-Object in cm
       DOD (float): Distance Object-Detector in cm
       DG10 (float): Distance G1-Object in cm
@@ -76,25 +107,33 @@ def Modulation_Curve_Reconstruction(images, images_reference,G2Period,DSO, DOD, 
       unwrap_phase (boolean): True if unwrap phase algorithm from skimage want to be done
       use_gpu (boolean): True to run reconstruction types with GPU support (currently 'Step_correction')
         on GPU via CuPy, if a CUDA device is available. Falls back silently to CPU/NumPy otherwise.
+      return_step_errors (boolean): True to also return the phase-step errors estimated by 'Step_correction'
+        (see Returns). False (default) keeps the original six return values.
 
   Returns:
       DPC (numpy array): Differential Phase Contrast Image
-      Abs (numpy array): Absorption Image defined as -ln(I0,obj/I0,ref)
       Transmission (numpy array): Transmission Image defined as (I0,obj/I0,ref)
       DF (numpy array):  Dark Field Image defined as (Vobj/Vref)
       Phase (numpy array): Phase Image defined as the direct integration of the DPC image.
       Phase_Stepping_Curve_reference (numpy array): Phase of the reference PSC 
       Phase_Stepping_Curve_object (numpy array): Phase of the object PSC
+      step_errors (dict): Only if return_step_errors is True. {'object': array, 'reference': array} with the error of each phase step in radians, relative to the first step (a common shift of all steps cannot be measured). None for reconstruction types without step correction.
   '''
   
   
   wavelength = 1.23984193/(1000*energy) # in um
+
+  images = np.ascontiguousarray(images, dtype=np.float64)
+  images_reference = np.ascontiguousarray(images_reference, dtype=np.float64)
+
   try:
     (z,y,x) = images.shape 
     (zr, yr,xr) = images_reference.shape
   except:
     raise Exception('The images need to be 3 dimensional (z, y, x) with z equal to the number of phase steps and (y,x) the size of a single image')
   
+  step_errors = None  # only estimated by 'Step_correction'
+
   if type == 'FFT':
     o, p, v =fit.fit_fft(images)
     o_r, p_r, v_r = fit.fit_fft(images_reference)
@@ -135,6 +174,10 @@ def Modulation_Curve_Reconstruction(images, images_reference,G2Period,DSO, DOD, 
   elif type == 'Step_correction':
     o, a, b, steps =fit.Step_correction(images, use_gpu=use_gpu)
     o_r, a_r, b_r, steps_r =fit.Step_correction(images_reference, use_gpu=use_gpu)
+    # Step errors = corrected positions - nominal positions (2 pi k / N), relative to the first step.
+    errors = steps - np.arange(z) * 2 * np.pi / z
+    errors_r = steps_r - np.arange(zr) * 2 * np.pi / zr
+    step_errors = {'object': errors - errors[0], 'reference': errors_r - errors_r[0]}
     p = utils.calculate_phase(a,b)
     p_r = utils.calculate_phase(a_r,b_r)
     v = np.sqrt(a**2+b**2)/o
@@ -168,6 +211,8 @@ def Modulation_Curve_Reconstruction(images, images_reference,G2Period,DSO, DOD, 
   Phase_Stepping_Curve_reference = utils.check_limits_DPC(Phase_Stepping_Curve_reference)
   Phase_Stepping_Curve_object = p
   Phase_Stepping_Curve_object = utils.check_limits_DPC(Phase_Stepping_Curve_object)
+  if return_step_errors:
+    return DPC, Transmission, DF, Phase, Phase_Stepping_Curve_reference, Phase_Stepping_Curve_object, step_errors
   return DPC, Transmission, DF, Phase, Phase_Stepping_Curve_reference, Phase_Stepping_Curve_object
 
 

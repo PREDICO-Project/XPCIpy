@@ -56,7 +56,7 @@ def fastest_fit_fft(images):
 
 def fast_fit_fft(images):
   """
-   Fast Fourier Transform based algorithm to retrieve the Sine's like Modulation Curve. It does the 
+  Fast Fourier Transform based algorithm to retrieve the Sine's like Modulation Curve. It does the 
   FFT to the image along the phase step axis (axis=0) and get the first two components of the FFT 
   (frequency = 0 and the most intense frequency). Then, it gets the components of the FFT pixel-wise 
   and make the calculations to obtain the offset, phase and visibility images. 
@@ -235,7 +235,7 @@ def Step_correction(images, use_gpu=False):
         The shape should be (N, Y, X).
       use_gpu (bool): If True and a CUDA device/CuPy are available, the C matrix and the
         pixel-wise solve are computed on GPU. `images` is transferred once at the start and
-        the corrected offset/cosine/sine maps are brought back to host once at the end;
+        the corrected offset/cosine/sine maps are brought back to host once at the end,
         everything in between (including each optimizer iteration) stays on GPU.
 
     Returns:
@@ -295,7 +295,7 @@ def resolve_eq(images,A ):
 
 
 def resolve_eq_xp(images, A, xp):
-  """Backend-agnostic version of resolve_eq (used on GPU; the @njit resolve_eq above is used on CPU).
+  """Backend-agnostic version of resolve_eq (used on GPU, the @njit resolve_eq above is used on CPU).
 
   This is the expensive step of Step_correction (one big matmul over all pixels),
   so it is the main reason to run this reconstruction type on GPU.

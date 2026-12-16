@@ -2,6 +2,7 @@
 # XPCIpy
 XPCIpy (X-Ray Phase Contrast Imaging in Python) is an open-source software developed in Python, designed for both the simulation of X-ray PCI, including Propagation-Based Imaging (PBI) and Talbot-Lau Phase-Contrast Imaging (TLPCI), and the reconstruction of TLPCI images. XPCIpy implements the phase stepping method for image retrieval, offering both least-squares and Fast Fourier Transform (FFT)-based reconstruction algorithms. It notably includes an algorithm for correcting phase step and dose fluctuations, which helps mitigate reconstruction artifacts like Moiré patterns.
 
+
 ## Table Of Contents
 * [How to run](#How-to-run)
 * [PCSim](#PCSim)
@@ -9,6 +10,7 @@ XPCIpy (X-Ray Phase Contrast Imaging in Python) is an open-source software devel
 * [MoireSim](#MoireSim)
 * [TLRec](#TLRec)
 * [Notebooks](#Notebooks)
+* [Privacy and Local Settings](#Privacy-and-Local-Settings)
 * [Dependencies](#Dependencies)
 * [How to Cite](#How-to-Cite)
 * [References](#References)
@@ -24,10 +26,19 @@ cd XPCIpy
 
 2. **Create a virtual environment and install requirements**
 
+XPCIpy is tested with Python 3.9. The minimum versions of the packages are in `requirements.txt`.
+
 ```
 python -m venv venv
 source venv/bin/activate 
 pip install -r requirements.txt
+```
+
+Optionally, install XPCIpy in editable mode, so `import src.PCSim` and `import src.TLRec` work from any folder.
+
+```
+pip install -U pip
+pip install -e .
 ```
 
 3. **Use example Notebooks**
@@ -48,11 +59,19 @@ python3 gui.py
  <img src="./Readme_Images/TLeRecGUI.png" width="80%"></img>
 </p>
 
+6. **Windows installer (without Python)**
+The GUI is also distributed as a Windows installer (`XPCIpy-<version>-setup.exe`) in the GitHub Releases. It does not need administrator rights.
+To build it yourself, install [Inno Setup](https://jrsoftware.org/isinfo.php) and run `installer\build_installer.bat` (double click). It creates a clean environment with only `requirements.txt` and `pyinstaller`, builds the program and then the installer in `dist/`.
+
+If the executable fails, the error messages are in `xpcipy_log.txt`, in the settings folder (`.xpcipy` in your home folder).
+
 ## Notebooks
 There is a Jupyter Notebook into the [Notebooks Folder](Notebooks) with an example of how to use the function to obtain the DPC images.
 
 ## PCSim
-This module performs simulation of Propagation-based Imaging (PBI) and Talbot-Lau based Phase Contrast Imaging (TLPCI). For more information refere to the Jupyter notebooks for [PBI](Notebooks/Propagation.ipynb) and [TLPCI](Notebooks/Phase_Stepping.ipynb) and to its own [README](src/PCSim/Readme.md). 
+This module performs simulation of Propagation-based Imaging (PBI) and Talbot-Lau based Phase Contrast Imaging (TLPCI). For more information refere to the Jupyter notebooks for [PBI](Notebooks/Propagation.ipynb) and [TLPCI](Notebooks/Phase_Stepping.ipynb) and to its own [README](src/PCSim/Readme.md). The [Validation notebook](Notebooks/Validation.ipynb) compares the simulations with analytic solutions.
+
+The detector can be photon counting, energy integrating, or a direct (a-Se) or indirect (CsI) flat panel. The flat panels convert the absorbed energy into the pixel value with the models of Sengupta et al., Med. Phys. 49, 6856 (2022) (Swank and electronic noise, optical spread of CsI, pixel crosstalk of a-Se).
 
 ## Inserts For CT-like Phantoms
 
@@ -97,6 +116,13 @@ This module specializes in simulating Moir\'{e} artifacts in TLPCI, computing th
 
 ## TLRec
 This module specifically handles the phase-stepping analysis of Talbot-Lau interferometer images for phase-contrast image retrieval. For more information refer to its [Notebook](Notebooks/TLRec.ipynb) and [README](src/TLRec/README.md) file. 
+## Privacy and Local Settings
+XPCIpy works entirely offline: it does not collects usage data.
+
+To start each session with the values you used last, the GUI stores **only its parameters** in the hidden folder `~/.xpcipy` of your home folder. The **Settings** menu lets you stop remembering parameters, open the folder, or delete what is stored.
+
+Saved images and ZIP exports include a `.json` file with all the parameters needed to reproduce the result. It is anonymized: file paths are reduced to file names and your home folder never appears, so results can be shared safely. See the [FAQ](docs/source/faq.rst) for details.
+
 ## Dependencies
 We have use some functions from some well known python libraries, the libraries used are:
 * numpy
